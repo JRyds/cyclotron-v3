@@ -45,7 +45,21 @@ MIN_EXPRESSION_NODES = 5  # smaller expressions are too common to say anything a
 def _hash(node: ast.AST) -> str:
     """Return a short hash of one statement or expression with all names and values blanked."""
     blanked = _Blank().visit(copy.deepcopy(node))
-    return hashlib.sha256(ast.dump(blanked, include_attributes=False).encode()).hexdigest()[:12]
+    return hashlib.sha256(_canonical(blanked).encode()).hexdigest()[:12]
+
+
+def _canonical(node: object) -> str:
+    """Describe a syntax tree the same way on every Python version (ast.dump output changes between versions)."""
+    if isinstance(node, ast.AST):
+        fields = [
+            f"{name}={_canonical(value)}"
+            for name in node._fields
+            if (value := getattr(node, name, None)) is not None and value != []
+        ]
+        return f"{type(node).__name__}({','.join(fields)})"
+    if isinstance(node, list):
+        return "[" + ",".join(_canonical(item) for item in node) + "]"
+    return repr(node)
 
 
 def _units(statements: list[ast.stmt]) -> set[str]:
