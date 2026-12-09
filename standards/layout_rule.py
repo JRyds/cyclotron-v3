@@ -83,7 +83,7 @@ def _interface_problems(root: Path, d: ModuleDeclaration) -> list[str]:
 
 def _is_skipped(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Return True if a test is marked to be skipped."""
-    return any("skip" in ast.unparse(d) for d in func.decorator_list)
+    return any(ast.unparse(d).split("(")[0].endswith("mark.skip") for d in func.decorator_list)
 
 
 def _has_test_function(tests_dir: Path) -> bool:

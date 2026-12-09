@@ -9,7 +9,7 @@ from pathlib import Path
 
 from core.db import apply_migrations, connect
 from core.order import build_order
-from core.registry import find_modules, read_declaration
+from core.registry import read_declaration
 
 TABLE_ACTIONS = {sqlite3.SQLITE_READ, sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
 ALWAYS_ALLOWED = {
@@ -19,6 +19,9 @@ ALWAYS_ALLOWED = {
     sqlite3.SQLITE_FUNCTION,
     sqlite3.SQLITE_RECURSIVE,
 }
+
+
+TABLE_FUNCTIONS = frozenset({"json_each", "json_tree"})  # built-in list helpers, not anyone's data
 
 
 class AccessDenied(sqlite3.DatabaseError):
@@ -31,7 +34,7 @@ def _authorizer(owned: frozenset[str]):
     def check(action: int, arg1: str | None, _arg2: str | None, _db: str | None, _source: str | None) -> int:
         if action in ALWAYS_ALLOWED:
             return sqlite3.SQLITE_OK
-        if action in TABLE_ACTIONS and arg1 is not None and arg1.lower() in owned:
+        if action in TABLE_ACTIONS and arg1 is not None and arg1.lower() in owned | TABLE_FUNCTIONS:
             return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
@@ -47,8 +50,8 @@ def module_connection(owned_tables: tuple[str, ...], path: Path | None = None) -
 
 def open_module(name: str, root: Path, path: Path | None = None) -> sqlite3.Connection:
     """Bring a module and everything it depends on up to date, then return the module's limited connection."""
-    declarations = {d.name: d for d in (read_declaration(f) for f in find_modules(root / "modules"))}
-    needed = _with_dependencies(name, declarations)
+    declarations = _needed_declarations(name, root / "modules")
+    needed = set(declarations)
     setup = connect(path)
     try:
         for module in build_order([declarations[n] for n in needed]):
@@ -58,12 +61,13 @@ def open_module(name: str, root: Path, path: Path | None = None) -> sqlite3.Conn
     return module_connection(declarations[name].owns_tables, path)
 
 
-def _with_dependencies(name: str, declarations: dict) -> set[str]:
-    """Return a module's name plus every module it depends on, directly or not."""
-    needed, waiting = set(), [name]
+def _needed_declarations(name: str, modules_dir: Path) -> dict:
+    """Read the declarations of a module and everything it depends on, and no others."""
+    found: dict = {}
+    waiting = [name]
     while waiting:
         current = waiting.pop()
-        if current not in needed:
-            needed.add(current)
-            waiting.extend(declarations[current].depends_on)
-    return needed
+        if current not in found:
+            found[current] = read_declaration(modules_dir / current)
+            waiting.extend(found[current].depends_on)
+    return found

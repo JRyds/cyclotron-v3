@@ -5,12 +5,21 @@ from pathlib import Path
 
 from core.order import OrderError, build_order
 from standards.layout_rule import declarations, interface_names
-from standards.repo import dotted, dynamic_loading, parse, python_files, resolved_imports, segments_match
+from standards.repo import (
+    dotted,
+    dynamic_loading,
+    imported_from,
+    parse,
+    python_files,
+    resolved_imports,
+    segments_match,
+)
 from standards.violation import Violation
 
 FORBIDDEN = {"module": ("standards", "tools", "tests"), "app": ("standards", "tools", "tests"), "tools": ("tests",)}
 # A module is handed its database connection; it may name these types but never open or widen a connection.
-MODULE_ALLOWED_FROM = {"sqlite3": {"Connection", "Row", "Error", "IntegrityError"}, "core.db": {"transaction"}}
+SQLITE_TYPES = {"Connection", "Row", "Cursor", "Error", "IntegrityError", "DatabaseError", "OperationalError"}
+MODULE_ALLOWED_FROM = {"sqlite3": SQLITE_TYPES, "core.db": {"transaction"}}
 MODULE_FORBIDDEN = ("core.access", "core.registry", "core.order", "tools")
 
 
@@ -41,6 +50,24 @@ def _module_only_problem(name: str) -> str | None:
     return None
 
 
+def _database_reach(root: Path, path: Path) -> list[str]:
+    """Return ways a module file could open or widen a database connection itself."""
+    tree = parse(path)
+    problems = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(segments_match(a.name, "core") for a in node.names):
+            problems.append("imports core as a whole; import only the names it needs, such as transaction")
+        elif isinstance(node, ast.Attribute):
+            chain = dotted(node) or ""
+            parts = chain.split(".")
+            if parts[0] == "sqlite3" and len(parts) == 2 and parts[1] not in SQLITE_TYPES:
+                problems.append(f"uses {chain}; a module may name sqlite3 types but never open a database")
+    for module, name in imported_from(root, path):
+        if module == "core" and name in ("db", "access", "registry", "order"):
+            problems.append(f"imports core.{name} as a whole; modules are handed their connection")
+    return problems
+
+
 def _interface_attribute_uses(path: Path) -> list[str]:
     """Return dotted uses like fit.hidden where fit is an imported module interface."""
     tree = parse(path)
@@ -66,9 +93,8 @@ def _file_problems(root: Path, path: Path, scope: tuple[str, str | None, tuple[s
     """Return every import problem in one file of a module, of app/ or of tools/."""
     kind, own, deps = scope
     problems = [f"{p}: runtime loading is not allowed" for p in dynamic_loading(path)]
-    plain = {a.name for n in ast.walk(parse(path)) if isinstance(n, ast.Import) for a in n.names}
-    if own is not None and "sqlite3" in plain:
-        problems.append("imports sqlite3; a module may only name its types, never open a database")
+    if own is not None:
+        problems += _database_reach(root, path)
     for name in sorted(resolved_imports(root, path) | set(_interface_attribute_uses(path))):
         if name.split(".")[0] in FORBIDDEN[kind]:
             problems.append(f"imports {name}")

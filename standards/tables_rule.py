@@ -19,7 +19,12 @@ CREATED = re.compile(
     r"(?:if\s+not\s+exists\s+)?(?:\w+\.)?(\w+)"
 )
 RENAME = re.compile(r"\balter\s+table\s+\S+\s+rename\s+to\b")
-DDL = re.compile(r"\b(create|drop|alter)\s+(?:\w+\s+){0,3}?(table|index|view|trigger)\b")
+DDL = re.compile(
+    r"\bcreate\s+(?:unique\s+|temp\s+|temporary\s+|virtual\s+)*(table|index|view|trigger)\s+(?:if\s+not\s+exists\s+)?"
+    r"[\w.]+\s*(\(|as\b|on\b|using\b|after\b|before\b|instead\b)"
+    r"|\bdrop\s+(table|index|view|trigger)\s+(if\s+exists\s+)?[\w.]+\s*(;|$)"
+    r"|\balter\s+table\s+[\w.]+\s+(add|drop|rename)\b"
+)
 SQL = re.compile(r"\b(select\s.+\sfrom|insert\s+into|update\s+\w+\s+set|delete\s+from)\b")
 CORE_SQL_FILES = ("core/db.py", "core/sql_text.py", "core/access.py")  # the database plumbing itself
 
@@ -57,14 +62,30 @@ def _migration_problems(root: Path, d: ModuleDeclaration) -> tuple[list[str], se
         for kind, name in CREATED.findall(text):
             if not name.startswith(f"{d.name}_"):
                 problems.append(f"{rel} creates {kind} {name}; names must start with {d.name}_")
-            if kind == "table":
+            if kind in ("table", "view"):
                 tables.add(name)
     return problems, tables
 
 
-def _module_problems(root: Path, d: ModuleDeclaration) -> list[str]:
+def _cross_module_references(root: Path, d: ModuleDeclaration, owner: dict[str, str]) -> list[str]:
+    """Return migrations that name another module's table: foreign keys, triggers or views across modules."""
+    problems = []
+    folder = d.folder / "migrations"
+    for path in sorted(folder.glob("*.sql")) if folder.is_dir() else []:
+        text = plain_sql(path.read_text(encoding="utf-8-sig"))
+        for table, module in sorted(owner.items()):
+            if module != d.name and re.search(rf"\b{re.escape(table)}\b", text):
+                problems.append(
+                    f"{path.relative_to(root)} names {module}'s table {table}; modules refer to each other's "
+                    "records by id only, with no foreign key, trigger or view across modules"
+                )
+    return problems
+
+
+def _module_problems(root: Path, d: ModuleDeclaration, owner: dict[str, str]) -> list[str]:
     """Return every schema rule a single module breaks."""
     problems, created = _migration_problems(root, d)
+    problems += _cross_module_references(root, d, owner)
     for path in sorted(d.folder.rglob("migrations")):
         if path.is_dir() and path != d.folder / "migrations":
             problems.append(f"{path.relative_to(root)}: migrations belong only in {d.name}/migrations/")
@@ -77,8 +98,8 @@ def _module_problems(root: Path, d: ModuleDeclaration) -> list[str]:
         for t in sorted(declared)
         if not t.startswith(f"{d.name}_")
     ]
-    problems += [f"{d.name} creates undeclared table {t}" for t in sorted(created - declared)]
-    problems += [f"{d.name} declares {t} but never creates it" for t in sorted(declared - created)]
+    problems += [f"{d.name} creates undeclared table or view {t}" for t in sorted(created - declared)]
+    problems += [f"{d.name} declares {t} but never creates it as a table or view" for t in sorted(declared - created)]
     return problems
 
 
@@ -105,6 +126,7 @@ def check_tables(root: Path) -> list[Violation]:
             if table in owner:
                 out.append(Violation("S5 tables", f"{table} claimed by {owner[table]} and {d.name}"))
             owner[table] = d.name
-        out.extend(Violation("S5 tables", p) for p in _module_problems(root, d))
+    for d in decls:
+        out.extend(Violation("S5 tables", p) for p in _module_problems(root, d, owner))
     out.extend(Violation("S5 tables", p) for p in _outside_modules(root))
     return out
