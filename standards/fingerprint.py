@@ -58,23 +58,61 @@ def _units(statements: list[ast.stmt]) -> set[str]:
     return units
 
 
-def function_fingerprints(path: Path) -> dict[str, list[str]]:
-    """Return {function name: statement hashes} for every non-trivial function in a Python file."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError):
-        return {}
-    found = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            statements = _statements(node)
-            if len(statements) >= MIN_STATEMENTS:
-                found[node.name] = sorted(_units(statements))
+def _named_functions(tree: ast.Module) -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Return every function with its qualified name (Class.method), numbering repeats so none overwrite."""
+    found: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
+    seen: dict[str, int] = {}
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                if not isinstance(child, ast.ClassDef):
+                    seen[name] = seen.get(name, 0) + 1
+                    found.append((name if seen[name] == 1 else f"{name}#{seen[name]}", child))
+                visit(child, name + ".")
+            else:
+                visit(child, prefix)
+
+    visit(tree, "")
     return found
 
 
-def is_copy(new: list[str], old: list[str], common: set[str], share: float = 0.6) -> bool:
+def _read(path: Path) -> ast.Module | None:
+    """Parse a file, or return None if it is not valid Python."""
+    try:
+        return ast.parse(path.read_text(encoding="utf-8-sig"))
+    except (SyntaxError, UnicodeDecodeError):
+        return None
+
+
+def function_fingerprints(path: Path) -> dict[str, list[str]]:
+    """Return {qualified function name: unit hashes} for every non-trivial function in a Python file."""
+    tree = _read(path)
+    found = {}
+    for name, node in _named_functions(tree) if tree else []:
+        statements = _statements(node)
+        if len(statements) >= MIN_STATEMENTS:
+            found[name] = sorted(_units(statements))
+    return found
+
+
+def file_units(path: Path) -> set[str]:
+    """Return the unit hashes of a whole file, functions and top-level code together, to catch split-up copies."""
+    tree = _read(path)
+    if tree is None:
+        return set()
+    statements = [s for s in ast.walk(tree) if isinstance(s, ast.stmt) and not isinstance(s, ast.Pass)]
+    statements = [
+        s
+        for s in statements
+        if not isinstance(s, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    return _units(statements)
+
+
+def is_copy(new: list[str], old: list[str], common: set[str], share: float = 0.6, least: int = MIN_STATEMENTS) -> bool:
     """Return True if a new function shares at least `share` of an old function's distinctive statements."""
     old_distinct = set(old) - common
     shared = set(new) & old_distinct
-    return len(shared) >= MIN_STATEMENTS and len(shared) >= share * len(old_distinct)
+    return len(shared) >= least and len(shared) >= share * len(old_distinct)

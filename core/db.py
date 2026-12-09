@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from core.config import db_path
+from core.sql_text import plain_sql, without_trigger_bodies
 
 MIN_SQLITE = (3, 38, 0)
 MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -54,8 +55,9 @@ def _numbered(migrations_dir: Path) -> list[tuple[int, Path, str]]:
         match = MIGRATION_NAME.match(path.name)
         if not match:
             raise MigrationError(f"Misnamed file in migrations: {path}")
-        text = path.read_text(encoding="utf-8")
-        if any(TRANSACTION_CONTROL.match(statement) for statement in text.split(";")):
+        text = path.read_text(encoding="utf-8-sig")
+        statements = without_trigger_bodies(plain_sql(text)).split(";")
+        if any(TRANSACTION_CONTROL.match(statement) for statement in statements):
             raise MigrationError(f"{path} controls transactions itself; migrations run inside one transaction")
         found.append((int(match.group(1)), path, text))
     for expected, (number, path, _) in enumerate(found, start=1):
@@ -78,8 +80,12 @@ def apply_migrations(conn: sqlite3.Connection, module: str, migrations_dir: Path
         row["version"]: row["checksum"]
         for row in conn.execute("SELECT version, checksum FROM schema_migrations WHERE module = ?", (module,))
     }
+    files = _numbered(migrations_dir)
+    missing = sorted(set(done) - {number for number, _, _ in files})
+    if missing:
+        raise MigrationError(f"{module}: migrations {missing} ran before but their files are gone")
     applied = []
-    for number, path, text in _numbered(migrations_dir):
+    for number, path, text in files:
         if number in done:
             if done[number] != _checksum(text):
                 raise MigrationError(f"{path} was changed after it ran; add a new migration instead")

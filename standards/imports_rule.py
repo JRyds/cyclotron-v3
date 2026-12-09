@@ -1,52 +1,100 @@
-"""S3 module imports, S4 dependency order, S7 core stays free of feature code."""
+"""S3 imports between modules, S4 dependency order, S7 core stays free of feature code."""
 
+import ast
 from pathlib import Path
 
+from core.order import OrderError, build_order
 from standards.layout_rule import declarations, interface_names
-from standards.order import OrderError, build_order
-from standards.repo import dynamic_loading, python_files, resolved_imports, segments_match
+from standards.repo import dotted, dynamic_loading, parse, python_files, resolved_imports, segments_match
 from standards.violation import Violation
 
-FORBIDDEN_FOR_APP = ("standards", "tools", "tests")
+FORBIDDEN = {"module": ("standards", "tools", "tests"), "app": ("standards", "tools", "tests"), "tools": ("tests",)}
+# A module is handed its database connection; it may name these types but never open or widen a connection.
+MODULE_ALLOWED_FROM = {"sqlite3": {"Connection", "Row", "Error", "IntegrityError"}, "core.db": {"transaction"}}
+MODULE_FORBIDDEN = ("core.access", "core.registry", "core.order", "tools")
 
 
-def _check_module_import(name: str, own: str, deps: tuple[str, ...], exports: dict[str, list[str]]) -> str | None:
-    """Return why one import inside a module is not allowed, or None if it is fine."""
-    first = name.split(".")[0]
-    if first in FORBIDDEN_FOR_APP:
-        return f"imports {name}"
-    if first != "modules":
-        return None
+def _modules_import_problem(name: str, own: str | None, deps: tuple[str, ...], exports: dict) -> str | None:
+    """Return why importing a name from modules/ is not allowed here, or None."""
     parts = name.split(".")
-    if len(parts) == 1 or parts[1] == own:
-        return None if len(parts) > 1 else "imports the modules package itself"
-    other = parts[1]
-    if other not in deps:
-        return f"imports {name} from {other}, which it does not declare in DEPENDS_ON"
+    if len(parts) == 1:
+        return "imports the modules package itself"
+    if parts[1] == own:
+        return None
+    if parts[1] not in deps:
+        return f"imports {name} from {parts[1]}, which it does not declare in DEPENDS_ON"
     if len(parts) < 3 or parts[2] != "interface":
-        return f"imports {name}, which is private to {other} (only {other}.interface is public)"
-    if len(parts) == 4 and parts[3] not in exports.get(other, []):
-        return f"imports {parts[3]} from {other}.interface, which is not in its __all__"
+        return f"imports {name}, which is private to {parts[1]} (only {parts[1]}.interface is public)"
+    if len(parts) >= 4 and parts[3] not in exports.get(parts[1], []):
+        return f"uses {parts[3]} from {parts[1]}.interface, which is not in its __all__"
     return None
 
 
+def _module_only_problem(name: str) -> str | None:
+    """Return why a feature module may not import this, or None."""
+    for forbidden in MODULE_FORBIDDEN:
+        if segments_match(name, forbidden):
+            return f"imports {name}; modules are handed their connection and use only interfaces"
+    for package, allowed in MODULE_ALLOWED_FROM.items():
+        if segments_match(name, package) and name != package and name.split(".")[-1] not in allowed:
+            return f"imports {name}; from {package} a module may use only {', '.join(sorted(allowed))}"
+    return None
+
+
+def _interface_attribute_uses(path: Path) -> list[str]:
+    """Return dotted uses like fit.hidden where fit is an imported module interface."""
+    tree = parse(path)
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.startswith("modules.") and a.name.endswith(".interface") and a.asname:
+                    aliases[a.asname] = a.name
+    uses = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            chain = dotted(node)
+            head = chain.split(".")[0] if chain else ""
+            if head in aliases:
+                uses.append(aliases[head] + "." + chain.split(".", 1)[1])
+            elif chain and chain.startswith("modules.") and ".interface." in chain:
+                uses.append(chain)
+    return uses
+
+
+def _file_problems(root: Path, path: Path, scope: tuple[str, str | None, tuple[str, ...]], exports: dict) -> list[str]:
+    """Return every import problem in one file of a module, of app/ or of tools/."""
+    kind, own, deps = scope
+    problems = [f"{p}: runtime loading is not allowed" for p in dynamic_loading(path)]
+    plain = {a.name for n in ast.walk(parse(path)) if isinstance(n, ast.Import) for a in n.names}
+    if own is not None and "sqlite3" in plain:
+        problems.append("imports sqlite3; a module may only name its types, never open a database")
+    for name in sorted(resolved_imports(root, path) | set(_interface_attribute_uses(path))):
+        if name.split(".")[0] in FORBIDDEN[kind]:
+            problems.append(f"imports {name}")
+        elif name.split(".")[0] == "modules":
+            problem = _modules_import_problem(name, own, deps, exports)
+            problems += [problem] if problem else []
+        elif own is not None:
+            problem = _module_only_problem(name)
+            problems += [problem] if problem else []
+    return problems
+
+
 def check_imports(root: Path) -> list[Violation]:
-    """S3: a module imports only core, itself, and listed names from the interface of modules it declares."""
+    """S3: modules, app/ and tools/ reach other modules only through names listed in their interface."""
     decls = declarations(root)[0]
-    exports = {}
-    for d in decls:
-        names = interface_names(d.folder / "interface.py") if (d.folder / "interface.py").is_file() else None
-        exports[d.name] = names or []
+    exports = {
+        d.name: interface_names(d.folder / "interface.py") or [] for d in decls if (d.folder / "interface.py").is_file()
+    }
+    everyone = tuple(d.name for d in decls)
+    scopes = [(f"modules/{d.name}", ("module", d.name, d.depends_on)) for d in decls]
+    scopes += [("app", ("app", None, everyone)), ("tools", ("tools", None, everyone))]
     out = []
-    for d in decls:
-        for path in python_files(root, f"modules/{d.name}"):
+    for folder, scope in scopes:
+        for path in python_files(root, folder):
             rel = path.relative_to(root)
-            for problem in dynamic_loading(path):
-                out.append(Violation("S3 imports", f"{rel} {problem}: runtime loading is not allowed"))
-            for name in sorted(resolved_imports(root, path)):
-                problem = _check_module_import(name, d.name, d.depends_on, exports)
-                if problem:
-                    out.append(Violation("S3 imports", f"{rel} {problem}"))
+            out.extend(Violation("S3 imports", f"{rel} {p}") for p in _file_problems(root, path, scope, exports))
     return out
 
 
@@ -64,9 +112,8 @@ def check_core(root: Path) -> list[Violation]:
     out = []
     for path in python_files(root, "core"):
         rel = path.relative_to(root)
-        for problem in dynamic_loading(path):
-            out.append(Violation("S7 core", f"{rel} {problem}"))
+        out.extend(Violation("S7 core", f"{rel} {p}") for p in dynamic_loading(path))
         for name in sorted(resolved_imports(root, path)):
-            if any(segments_match(name, f) for f in ("modules", *FORBIDDEN_FOR_APP)):
+            if any(segments_match(name, f) for f in ("modules", "standards", "tools", "tests", "app")):
                 out.append(Violation("S7 core", f"{rel} imports {name}"))
     return out

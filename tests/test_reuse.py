@@ -69,8 +69,39 @@ def test_registered_and_tested_copy_passes(tmp_path: Path) -> None:
         "metrics",
         files={
             "vo2.py": RENAMED,
-            "tests/test_vo2.py": "def test_five_min_per_kg():\n    assert True\n",
+            "tests/test_vo2.py": (
+                "from modules.metrics.vo2 import five_min_per_kg\n\n\n"
+                "def test_vo2():\n    assert five_min_per_kg({}) is None\n"
+            ),
         },
     )
     _register(tmp_path, "modules/metrics/tests/test_vo2.py")
     assert rules_broken(tmp_path) == set()
+
+
+SPLIT_COPY = """
+def first(data):
+    w = (data.get("efforts") or {}).get(SECONDS)
+    kg = data.get("kg_used")
+    return w, kg
+
+
+def second(w, kg):
+    if not w or not kg:
+        return None
+    return w / kg, w, kg
+"""
+
+
+def test_copy_split_into_two_helpers_is_caught(tmp_path: Path) -> None:
+    _with_real_fingerprints(tmp_path)
+    make_module(tmp_path, "metrics", files={"vo2.py": SPLIT_COPY})
+    assert "S8 reuse" in rules_broken(tmp_path)
+
+
+def test_register_test_that_only_mentions_the_name_in_a_comment_fails(tmp_path: Path) -> None:
+    _with_real_fingerprints(tmp_path)
+    files = {"vo2.py": RENAMED, "tests/test_vo2.py": "# five_min_per_kg\n\n\ndef test_nothing():\n    assert True\n"}
+    make_module(tmp_path, "metrics", files=files)
+    _register(tmp_path, "modules/metrics/tests/test_vo2.py")
+    assert "S8 reuse" in rules_broken(tmp_path)

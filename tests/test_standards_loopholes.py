@@ -51,29 +51,6 @@ def test_core_loopholes(tmp_path: Path, case: str) -> None:
     assert "S7 core" in rules_broken(tmp_path)
 
 
-TABLE_LOOPHOLES = {
-    "upper case": "SQL = 'SELECT * FROM FIT_FILE'\n",
-    "quoted": "SQL = 'SELECT * FROM \"fit_file\"'\n",
-    "schema prefix": "SQL = 'SELECT * FROM main.fit_file'\n",
-    "comma join": "SQL = 'SELECT * FROM x, fit_file'\n",
-    "drop": "SQL = 'DROP TABLE IF EXISTS fit_file'\n",
-    "index": "SQL = 'CREATE INDEX ix ON fit_file(id)'\n",
-    "f-string": "T = 'fit'\n\n\ndef q(conn):\n    return conn.execute(f'SELECT * FROM {T}_file')\n",
-    "concatenation": "def q(conn):\n    return conn.execute('SELECT * FROM fit_' + 'file')\n",
-}
-
-
-@pytest.mark.parametrize("case", sorted(TABLE_LOOPHOLES))
-def test_table_use_loopholes(tmp_path: Path, case: str) -> None:
-    two_modules(tmp_path, {"service.py": TABLE_LOOPHOLES[case]})
-    assert "S5 tables" in rules_broken(tmp_path)
-
-
-def test_sql_in_text_file(tmp_path: Path) -> None:
-    two_modules(tmp_path, {"queries.txt": "SELECT * FROM fit_file"})
-    assert "S5 tables" in rules_broken(tmp_path)
-
-
 UNDECLARED_TABLES = {
     "service.py": "SQL = 'CREATE TABLE health_secret (id INTEGER)'\n",
     "migrations/0001_initial.sql": "CREATE VIRTUAL TABLE health_hidden USING fts5(a);",

@@ -1,4 +1,4 @@
-"""Read each module's declaration file (module.py) without running it, accepting nothing but the four fields."""
+"""Find modules and read their declaration files (module.py) as data, without running them."""
 
 import ast
 from dataclasses import dataclass

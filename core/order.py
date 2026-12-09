@@ -1,6 +1,6 @@
 """Work out the build order from what each module declares it depends on."""
 
-from standards.declaration import ModuleDeclaration
+from core.registry import ModuleDeclaration
 
 
 class OrderError(ValueError):

@@ -38,7 +38,38 @@ CASES = {
         "lines of code",
     ),
     "hidden in inline code": ("this phrase is here. `" + "word " * 20 + "`", ANSWERED, "Inline code too long"),
+    "you're right": ("You\u2019re absolutely right. this phrase is here.", ANSWERED, "validating"),
+    "spot on": ("Spot on, this phrase is here.", ANSWERED, "validating"),
+    "curly single quote pair": ("this phrase is here. \u2019no\u2019 then.", ANSWERED, "Quotation marks"),
+    "quote in brackets": ("this phrase is here. ('not now')", ANSWERED, "Quotation marks"),
+    "quote with apostrophe": ("this phrase is here. 'don't do it'", ANSWERED, "Quotation marks"),
+    "corner brackets": ("this phrase is here. \u300cno\u300d", ANSWERED, "Quotation marks"),
+    "full-width question mark": ("this phrase is here. Shall I start\uff1f", ANSWERED, "not in a numbered list"),
+    "indirect question": ("this phrase is here. Let me know if you want it.", ANSWERED, "Indirect question"),
+    "you should": ("this phrase is here. You should use B.", ANSWERED, "nothing is listed as checked"),
+    "go with": ("this phrase is here. I\u2019d go with B.", ANSWERED, "nothing is listed as checked"),
+    "utilize": ("this phrase is here. We utilize it.", ANSWERED, "Filler"),
+    "answer only inside code": ("Fine.\n```\nthis phrase is here\n```", ANSWERED, "Not answered"),
+    "code reason unlocks only 30 lines": (
+        "this phrase is here.\n```\n" + "x\n" * 40 + "```",
+        ANSWERED + "code: cmd\n",
+        "lines of code",
+    ),
 }
+
+NOT_FAULTS = {
+    "url with query": "this phrase is here. See https://x.y/a?b=1",
+    "question heading": "## What broke?\nthis phrase is here.",
+    "inches": 'this phrase is here. 29" wheels',
+    "rock n roll": "this phrase is here. rock 'n' roll",
+    "suggest as plain verb": "this phrase is here. The logs suggest it failed.",
+    "apostrophes": "this phrase is here. It's JP's app.",
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_FAULTS))
+def test_ordinary_writing_is_not_flagged(case: str) -> None:
+    assert check(NOT_FAULTS[case], ANSWERED) == []
 
 
 @pytest.mark.parametrize("case", sorted(CASES))

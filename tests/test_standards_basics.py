@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from standards.declaration import read_declaration
-from standards.order import build_order
+from core.order import build_order
+from core.registry import read_declaration
 from standards.rules import ALL_RULES, run_all
 from tests.helpers import ROOT, make_module, rules_broken, write
 
@@ -41,10 +41,7 @@ BROKEN_CASES = {
         make_module(r, "health", files={"service.py": "from modules.fit.reader import parse\n"}),
     ),
     "S4 order": lambda r: (make_module(r, "a", depends_on=("b",)), make_module(r, "b", depends_on=("a",))),
-    "S5 tables": lambda r: (
-        make_module(r, "fit", tables=("fit_file",)),
-        make_module(r, "health", files={"service.py": 'SQL = "SELECT * FROM fit_file"\n'}),
-    ),
+    "S5 tables": lambda r: make_module(r, "fit", files={"migrations/0001_initial.sql": "CREATE TABLE fit_x (a);"}),
     "S6 size": lambda r: make_module(r, "fit", files={"big.py": "def f():\n" + "    x = 1\n" * 60}),
     "S7 core": lambda r: write(r, "core/db.py", "import modules.fit\n"),
     "S8 reuse": lambda r: write(

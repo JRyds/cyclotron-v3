@@ -98,3 +98,32 @@ def test_transaction_rolls_back_on_error(tmp_path: Path) -> None:
         conn.execute("INSERT INTO a VALUES (1)")
         raise ValueError("stop")
     assert conn.execute("SELECT COUNT(*) FROM a").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("hidden", ["-- finish\nCOMMIT;", "/* x */ COMMIT;"])
+def test_commit_hidden_behind_a_comment_is_refused(tmp_path: Path, hidden: str) -> None:
+    mig = _migrations(tmp_path, {"0001_x.sql": f"CREATE TABLE a (id INTEGER);\n{hidden}\nCREATE TABLE b (;"})
+    conn = connect(tmp_path / "t.db")
+    with pytest.raises(MigrationError):
+        apply_migrations(conn, "fit", mig)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'a'").fetchone() is None
+
+
+def test_deleted_migration_is_refused(tmp_path: Path) -> None:
+    mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE a (id INTEGER) STRICT;"})
+    conn = connect(tmp_path / "t.db")
+    apply_migrations(conn, "fit", mig)
+    (mig / "0001_x.sql").unlink()
+    with pytest.raises(MigrationError):
+        apply_migrations(conn, "fit", mig)
+
+
+def test_trigger_with_end_is_allowed(tmp_path: Path) -> None:
+    sql = (
+        "CREATE TABLE a (id INTEGER, n INTEGER);\n"
+        "CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE a SET n = 1; END;\n"
+        "INSERT INTO a VALUES (1, 0);\nSELECT 'done; end of ride';"
+    )
+    conn = connect(tmp_path / "t.db")
+    assert apply_migrations(conn, "fit", _migrations(tmp_path, {"0001_x.sql": sql})) == [1]
+    assert conn.execute("SELECT n FROM a").fetchone()[0] == 1
