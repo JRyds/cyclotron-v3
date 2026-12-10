@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.config import db_path
-from core.sql_text import plain_statements
+from core.sql_text import plain_sql, plain_statements
 
 MIN_SQLITE = (3, 38, 0)
 MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -133,7 +133,7 @@ def _migration_authorizer(module: str, owned: frozenset[str]):
         allowed = (
             action in always
             or (action == sqlite3.SQLITE_TRANSACTION and name == "begin")  # only the BEGIN apply_migrations adds
-            or (action in creates and (name.startswith(prefix) or name in schema))
+            or (action in creates and (name in owned or name in schema))
             or (action in on_table and name.startswith((prefix, "sqlite_autoindex_")) and table in owned)
             or (action == sqlite3.SQLITE_ALTER_TABLE and table in owned)
             or (action == sqlite3.SQLITE_REINDEX and name.startswith((prefix, "sqlite_autoindex_")))
@@ -142,6 +142,23 @@ def _migration_authorizer(module: str, owned: frozenset[str]):
         return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
 
     return check
+
+
+def _other_modules_named(conn: sqlite3.Connection, module: str, owned: frozenset[str]) -> list[str]:
+    """Return the module's tables, views, indexes and triggers whose SQL names a table it does not own.
+
+    A foreign key, view or trigger that names another module's table ties the two modules together (and a
+    foreign key would stop the other module deleting its own rows), so a migration that makes one is refused.
+    """
+    rows = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall()
+    tables = {r["name"].lower() for r in rows if r["type"] in ("table", "view")}
+    problems = []
+    for row in rows:
+        mine = row["tbl_name"].lower() in owned  # the module's own tables and views, and indexes and triggers on them
+        words = set(re.findall(r"\w+", plain_sql(row["sql"])))
+        if mine:
+            problems += [f"{row['type']} {row['name']} names {t}" for t in sorted((words & tables) - owned)]
+    return problems
 
 
 def apply_migrations(
@@ -176,6 +193,9 @@ def apply_migrations(
                 conn.executescript("BEGIN;" + text)
             finally:
                 conn.set_authorizer(None)
+            named = _other_modules_named(conn, module, frozenset(t.lower() for t in owned)) if owned is not None else []
+            if named:
+                raise MigrationError(f"{path} links {module} to tables it does not own: {'; '.join(named)}")
             conn.execute(
                 "INSERT INTO schema_migrations (module, version, checksum) VALUES (?, ?, ?)",
                 (module, number, _checksum(text)),

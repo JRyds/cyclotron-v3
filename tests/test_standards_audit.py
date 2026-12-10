@@ -274,3 +274,8 @@ def test_register_entries_with_odd_test_paths_are_refused_not_crashed(tmp_path: 
     entry = {"source": "v1", "tests": (test,)}
     write(tmp_path, "standards/reuse.py", f"REUSED = {{'modules/fit/x.py:f': {entry!r}}}\n")
     assert {v.rule for v in run_all(tmp_path)} == {"S8 reuse"}
+
+
+def test_a_web_method_name_on_its_own_is_not_sql(tmp_path: Path) -> None:
+    write(tmp_path, "app/routes.py", 'def is_delete(method: str) -> bool:\n    return method == "DELETE"\n')
+    assert run_all(tmp_path) == []

@@ -198,3 +198,31 @@ def test_an_interrupt_inside_an_inner_transaction_undoes_only_its_part(tmp_path:
         conn.execute("INSERT INTO a VALUES (2)")
         raise KeyboardInterrupt
     assert [r[0] for r in conn.execute("SELECT id FROM a")] == [1]
+
+
+LINKS_TO_ANOTHER_MODULE = {
+    "foreign key": "CREATE TABLE health_x (fid INTEGER REFERENCES fit_files(id));",
+    "view": "CREATE TABLE health_x (a INTEGER); CREATE VIEW health_v AS SELECT * FROM fit_files;",
+    "trigger": (
+        "CREATE TABLE health_x (a INTEGER);"
+        "CREATE TRIGGER health_t AFTER INSERT ON health_x BEGIN SELECT id FROM fit_files; END;"
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LINKS_TO_ANOTHER_MODULE))
+def test_a_migration_that_links_to_another_modules_table_is_refused(tmp_path: Path, case: str) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE fit_files (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    mig = _migrations(tmp_path, {"0001_x.sql": LINKS_TO_ANOTHER_MODULE[case]})
+    with pytest.raises(MigrationError, match="tables it does not own"):
+        apply_migrations(conn, "health", mig, ("health_x", "health_v"))
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'health%'").fetchall() == []
+
+
+def test_a_module_cannot_create_a_table_another_module_owns_when_names_overlap(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE fit_notes_entries (a INTEGER);"})
+    with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+        apply_migrations(conn, "fit", mig, ("fit_files",))

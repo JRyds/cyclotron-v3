@@ -25,6 +25,7 @@ DDL = re.compile(
 )
 # SQL words as SQL is written, in capitals. Outside modules no string may hold one, however the string is built
 # (joined, formatted or filled in later), since the pieces of SQL are themselves strings.
+HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}  # a web method name on its own is not SQL
 SQL_WORDS = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM)\b")
 SQL = re.compile(
     r"\b(select\s.+\sfrom|insert\s+(or\s+\w+\s+)?into|replace\s+into|update\s+(or\s+\w+\s+)?\w+\s+set|delete\s+from)\b"
@@ -150,7 +151,7 @@ def _outside_modules(root: Path) -> list[str]:
             if folder == "core" and rel in CORE_SQL_FILES:
                 continue
             if any(SQL.search(t) or DDL.search(t) for t in _strings(path)) or any(
-                SQL_WORDS.search(t) for t in _raw_strings(path)
+                SQL_WORDS.search(t) and t.strip() not in HTTP_METHODS for t in _raw_strings(path)
             ):
                 problems.append(f"{rel} holds SQL; only modules touch data, through their own tables")
     return problems
