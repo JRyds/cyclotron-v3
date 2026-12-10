@@ -43,7 +43,7 @@ def test_code_in_modules_init_is_caught(tmp_path: Path) -> None:
 def test_attribute_use_outside_all_is_caught(tmp_path: Path) -> None:
     folder = make_module(tmp_path, "fit")
     (folder / "interface.py").write_text(
-        "__all__ = ['ping']\n\n\ndef ping():\n    return 1\n\n\ndef hidden():\n    return 2\n"
+        "__all__ = ['ping']\n\n\ndef ping():\n    return 1\n\n\ndef hidden():\n    return 2\n", encoding="utf-8"
     )
     make_module(
         tmp_path, "health", depends_on=("fit",), files={"s.py": "import modules.fit.interface as fit\n\nfit.hidden()\n"}
@@ -81,7 +81,7 @@ def test_bad_migration_name_and_nested_migrations_are_caught(tmp_path: Path) -> 
 )
 def test_disabled_tests_do_not_count(tmp_path: Path, test_file: str) -> None:
     folder = make_module(tmp_path, "fit")
-    (folder / "tests" / "test_fit_example.py").write_text(test_file)
+    (folder / "tests" / "test_fit_example.py").write_text(test_file, encoding="utf-8")
     assert "S2 layout" in rules_broken(tmp_path)
 
 
@@ -104,7 +104,10 @@ def test_runtime_reaching_is_caught(tmp_path: Path, case: str) -> None:
 def test_symlinks_are_caught(tmp_path: Path) -> None:
     make_module(tmp_path, "fit", files={"reader.py": "X = 1\n"})
     folder = make_module(tmp_path, "health")
-    (folder / "reader.py").symlink_to(tmp_path / "modules" / "fit" / "reader.py")
+    try:
+        (folder / "reader.py").symlink_to(tmp_path / "modules" / "fit" / "reader.py")
+    except OSError:
+        pytest.skip("this account may not make symlinks (Windows without developer mode); nothing to catch here")
     assert "S9 repo layout" in rules_broken(tmp_path)
 
 
@@ -133,7 +136,7 @@ GOOD_CODE = {
     "string naming another table": ("store.py", "def check():\n    raise ValueError('no health_day yet')\n"),
     "connection type hint": (
         "store.py",
-        "from sqlite3 import Connection\n\n\ndef get(conn: Connection):\n    return conn\n",
+        "from core.db import Database\n\n\ndef get(conn: Database):\n    return conn\n",
     ),
     "class-based test": ("tests/test_fit_example.py", "class TestFit:\n    def test_ok(self):\n        assert True\n"),
     "test in a subfolder": ("tests/unit/test_fit_more.py", "def test_ok():\n    assert True\n"),
@@ -152,7 +155,9 @@ def test_good_code_is_accepted(tmp_path: Path, case: str) -> None:
     rel, text = GOOD_CODE[case]
     make_module(tmp_path, "fit", tables=("fit_file",), files={"reader.py": "def parse():\n    return 1\n", rel: text})
     if case == "class-based test" or case == "test in a subfolder":
-        (tmp_path / "modules/fit/tests/test_fit_example.py").write_text(text if case == "class-based test" else "")
+        (tmp_path / "modules/fit/tests/test_fit_example.py").write_text(
+            text if case == "class-based test" else "", encoding="utf-8"
+        )
     assert rules_broken(tmp_path) == set()
 
 

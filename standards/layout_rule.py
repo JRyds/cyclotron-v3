@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 from core.registry import DeclarationError, ModuleDeclaration, find_modules, read_declaration
-from standards.repo import ROOT_FILES, TOP_LEVEL_FOLDERS, imported_from, parse, skipped
+from standards.repo import ROOT_FILES, TOP_LEVEL_FOLDERS, collected_tests, parse, skipped, unparsable
 from standards.violation import Violation
 
 
@@ -64,6 +64,28 @@ def _bound_names(tree: ast.Module) -> set[str]:
     return bound
 
 
+def _is_python_module(root: Path, dotted_name: str) -> bool:
+    """Return True if a dotted name is a Python file or package folder in the repo."""
+    path = root.joinpath(*dotted_name.split("."))
+    return path.with_suffix(".py").is_file() or path.is_dir()
+
+
+def _whole_files(root: Path, interface: Path) -> set[str]:
+    """Return the names interface.py binds to a whole file or folder rather than to a function or value."""
+    package = list(interface.relative_to(root).parent.parts)
+    names = set()
+    for node in parse(interface).body:
+        if isinstance(node, ast.Import):
+            names |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parent = package[: len(package) - (node.level - 1)]
+                base = ".".join([*parent, *([node.module] if node.module else [])])
+            names |= {a.asname or a.name for a in node.names if _is_python_module(root, f"{base}.{a.name}")}
+    return names
+
+
 def _interface_problems(root: Path, d: ModuleDeclaration) -> list[str]:
     """Return what is wrong with a module's interface.py."""
     interface = d.folder / "interface.py"
@@ -73,30 +95,17 @@ def _interface_problems(root: Path, d: ModuleDeclaration) -> list[str]:
     if names is None:
         return ["interface.py must set __all__ once, to a plain list of names"]
     bound = _bound_names(parse(interface))
-    problems = [f"__all__ lists {n!r}, which is private or undefined" for n in names if n[0] == "_" or n not in bound]
-    own_files = {p.stem for p in d.folder.iterdir()}
-    for module, name in imported_from(root, interface):
-        if module == f"modules.{d.name}" and name in own_files:
-            problems.append(f"interface.py exposes the whole file {name} instead of named functions")
+    problems = [
+        f"__all__ lists {n!r}, which is private or undefined" for n in names if not n or n[0] == "_" or n not in bound
+    ]
+    whole = _whole_files(root, interface)
+    problems += [f"interface.py exposes the whole file {n} instead of named functions" for n in names if n in whole]
     return problems
 
 
-def _is_skipped(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Return True if a test is marked to be skipped."""
-    return any(ast.unparse(d).split("(")[0].endswith("mark.skip") for d in func.decorator_list)
-
-
 def _has_test_function(tests_dir: Path) -> bool:
-    """Return True if the module's tests hold at least one test that actually runs."""
-    for path in sorted(tests_dir.rglob("test_*.py")) if tests_dir.is_dir() else []:
-        tree = parse(path)
-        if any(isinstance(n, ast.Assign) and "__test__" in ast.unparse(n) for n in tree.body):
-            continue
-        for node in ast.walk(tree):
-            is_test = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
-            if is_test and not _is_skipped(node):
-                return True
-    return False
+    """Return True if the module's tests hold at least one test that pytest would actually run."""
+    return any(collected_tests(p) for p in sorted(tests_dir.rglob("test_*.py"))) if tests_dir.is_dir() else False
 
 
 def check_layout(root: Path) -> list[Violation]:
@@ -117,9 +126,22 @@ def _misplaced(root: Path, path: Path) -> str | None:
     if parts[0] not in TOP_LEVEL_FOLDERS:
         return "is outside the agreed folders"
     if parts[0] == "modules" and len(parts) == 2:
-        bare_init = parts[1] == "__init__.py" and len(parse(path).body) <= 1
-        return None if bare_init else "sits loose in modules/, which may hold only module folders"
+        return (
+            None
+            if parts[1] == "__init__.py" and _docstring_only(path)
+            else (
+                "sits loose in modules/, which may hold only module folders (and an __init__.py with only a docstring)"
+            )
+        )
     return None
+
+
+def _docstring_only(path: Path) -> bool:
+    """Return True if a file holds nothing but, at most, a docstring."""
+    body = parse(path).body
+    return not body or (
+        len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant)
+    )
 
 
 def check_repo_layout(root: Path) -> list[Violation]:
@@ -128,11 +150,13 @@ def check_repo_layout(root: Path) -> list[Violation]:
     for path in sorted(root.rglob("*")):
         if skipped(root, path):
             continue
-        rel = path.relative_to(root)
+        rel = path.relative_to(root).as_posix()
         if path.is_symlink():
             out.append(Violation("S9 repo layout", f"{rel} is a symlink"))
         elif path.suffix == ".py" and path.is_file():
-            problem = _misplaced(root, path)
+            problem = _misplaced(root, path) or (
+                f"is not valid Python ({unparsable(path)})" if unparsable(path) else None
+            )
             if problem:
                 out.append(Violation("S9 repo layout", f"{rel} {problem}"))
     return out

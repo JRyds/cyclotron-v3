@@ -8,7 +8,6 @@ from garmin_fit_sdk import Profile
 FIT_EPOCH = datetime(1989, 12, 31, tzinfo=UTC)
 RELATIVE_TIME_LIMIT = 0x10000000  # FIT spec: date_time values below this count seconds since device power-on
 TIME_TYPES = ("date_time", "local_date_time")
-FLOAT_PLACES = 9  # removes the SDK's float arithmetic noise (6.199999999999989 -> 6.2); no FIT scale is finer
 
 
 def _time_fields() -> dict[str, dict[str, str]]:
@@ -27,10 +26,16 @@ TIME_FIELDS = _time_fields()
 
 
 def fit_time(seconds: int, kind: str = "date_time") -> str | int:
-    """Return a FIT time as ISO 8601: UTC ends in Z, local time has no zone. Device-relative times stay numbers."""
+    """Return a FIT time as ISO 8601: UTC ends in Z, local time has no zone.
+
+    Device-relative times, and impossible times from damaged files, stay numbers.
+    """
     if seconds < RELATIVE_TIME_LIMIT:
         return seconds
-    moment = FIT_EPOCH + timedelta(seconds=seconds)
+    try:
+        moment = FIT_EPOCH + timedelta(seconds=seconds)
+    except OverflowError:  # a damaged file's time past the year 9999 stays the number it was
+        return seconds
     if kind == "local_date_time":
         return moment.replace(tzinfo=None).isoformat()
     return moment.isoformat().replace("+00:00", "Z")
@@ -38,8 +43,8 @@ def fit_time(seconds: int, kind: str = "date_time") -> str | int:
 
 def plain(value: object) -> object:
     """Return a value JSON can hold exactly: bytes as hex, NaN and infinity as None, containers converted."""
-    if isinstance(value, float):
-        return round(value, FLOAT_PLACES) if math.isfinite(value) else None
+    if isinstance(value, float):  # kept exactly as the SDK decoded it, so nothing past any decimal place is lost
+        return value if math.isfinite(value) else None
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).hex()
     if isinstance(value, (list, tuple)):

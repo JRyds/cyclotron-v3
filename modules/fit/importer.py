@@ -2,11 +2,10 @@
 
 import hashlib
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from core.db import transaction
+from core.db import Database, transaction
 from modules.fit import store
 from modules.fit.decode import Decoded, NotAFitFile, decode, sdk_version
 from modules.fit.sessions import build_missing_session, session_numbers
@@ -33,7 +32,27 @@ def _refusal(content: bytes, decoded: Decoded | None) -> str:
         return f"not an activity file (FIT file type {decoded.file_id.get('type')!r})"
     if not decoded.messages.get("session") and not decoded.messages.get("record"):
         return "holds no sessions or records"
+    if not decoded.messages.get("session") and not _timed(decoded.messages.get("record", [])):
+        return "holds no session and no record with a time, so the activity cannot be placed in time"
     return ""
+
+
+def _timed(records: list[dict]) -> bool:
+    """Return True if any record carries a timestamp."""
+    return any(_whole(r.get("timestamp")) is not None for r in records)
+
+
+SQLITE_INTEGER = range(-(2**63), 2**63)  # what an SQLite INTEGER column can hold
+
+
+def _whole(value: object) -> int | None:
+    """Return a whole number SQLite can hold as it is, and anything else (a list or a huge number) as None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value in SQLITE_INTEGER else None
+
+
+def _text(value: object) -> str | None:
+    """Return text as it is, and anything else as None."""
+    return value if isinstance(value, str) else None
 
 
 def _message_groups(decoded: Decoded) -> tuple[dict[str, list[tuple]], int]:
@@ -59,13 +78,13 @@ def _file_values(athlete_id: int, name: str, content: bytes, decoded: Decoded, b
         "original_name": name,
         "content": content,
         "size_bytes": len(content),
-        "manufacturer": file_id.get("manufacturer"),
-        "product": file_id.get("product"),
-        "serial_number": file_id.get("serial_number"),
-        "time_created_utc": file_id.get("time_created") if isinstance(file_id.get("time_created"), str) else None,
-        "start_utc": session.get("start_time") if isinstance(session.get("start_time"), str) else None,
-        "sport": session.get("sport"),
-        "sub_sport": session.get("sub_sport"),
+        "manufacturer": _whole(file_id.get("manufacturer")),
+        "product": _whole(file_id.get("product")),
+        "serial_number": _whole(file_id.get("serial_number")),
+        "time_created_utc": _text(file_id.get("time_created")),
+        "start_utc": _text(session.get("start_time")),
+        "sport": _whole(session.get("sport")),
+        "sub_sport": _whole(session.get("sub_sport")),
         "session_built": int(built),
         "decode_errors": json.dumps(decoded.errors),
         "undocumented_messages": decoded.undocumented_messages,
@@ -73,13 +92,11 @@ def _file_values(athlete_id: int, name: str, content: bytes, decoded: Decoded, b
     }
 
 
-def import_fit(
-    conn: sqlite3.Connection, athlete_id: int, content: bytes, name: str, now: datetime | None = None
-) -> ImportResult:
-    """Store a FIT activity file for an athlete.
+def import_fit(conn: Database, athlete_id: int, content: bytes, name: str, now: datetime | None = None) -> ImportResult:
+    """Store a FIT activity file (any sport) for an athlete.
 
     The same bytes twice are stored once. Anything that is not a readable activity file is refused with the
-    reason, and nothing is written.
+    reason, and nothing is written. Inside a transaction the caller has open, the caller's changes stay open.
     """
     if len(content) > MAX_BYTES:
         return ImportResult(REFUSED, reason=f"larger than {MAX_BYTES // (1024 * 1024)} MB")
@@ -106,7 +123,7 @@ def import_fit(
     return ImportResult(ADDED, file_id)
 
 
-def delete_fit(conn: sqlite3.Connection, file_id: int) -> bool:
+def delete_fit(conn: Database, file_id: int) -> bool:
     """Delete a stored file and all its messages. Return True if it existed."""
     with transaction(conn):
         return store.remove(conn, file_id)

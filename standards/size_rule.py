@@ -14,8 +14,8 @@ def check_sizes(root: Path) -> list[Violation]:
     """S6: every Python file in the repo, tests included, stays within the size limits."""
     out = []
     for path in python_files(root):
-        rel = path.relative_to(root)
-        if len(path.read_text(encoding="utf-8").splitlines()) > MAX_FILE_LINES:
+        rel = path.relative_to(root).as_posix()
+        if len(path.read_text(encoding="utf-8-sig").splitlines()) > MAX_FILE_LINES:
             out.append(Violation("S6 size", f"{rel} is over {MAX_FILE_LINES} lines"))
         for node in ast.walk(parse(path)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

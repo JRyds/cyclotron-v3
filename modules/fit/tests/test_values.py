@@ -8,10 +8,10 @@ def test_fit_times_become_iso_and_device_relative_times_stay_numbers():
 
 
 def test_values_become_plain_json_values():
-    assert plain(6.199999999999989) == 6.2
+    assert plain(9.956436157226562) == 9.956436157226562  # exactly as the SDK decoded it, nothing rounded off
     assert plain(float("nan")) is None and plain(float("inf")) is None
     assert plain(b"\x01\xff") == "01ff"
-    assert plain([1.0000000000002, None, (2, 3)]) == [1.0, None, [2, 3]]
+    assert plain([1.0000000000002, None, (2, 3)]) == [1.0000000000002, None, [2, 3]]
     assert plain({0: 1.5}) == {"0": 1.5}
 
 

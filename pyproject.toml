@@ -1,6 +1,6 @@
 [project]
 name = "cyclotron"
-version = "0.2.0"
+version = "0.2.1"
 requires-python = ">=3.12"
 
 [tool.ruff]
@@ -12,8 +12,8 @@ select = ["E", "F", "W", "I", "B", "UP", "D"]
 ignore = ["D203", "D213"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D"]
-"modules/*/tests/**" = ["D"]
+"tests/**" = ["D", "E501"]
+"modules/*/tests/**" = ["D", "E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "modules"]

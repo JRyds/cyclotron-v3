@@ -9,9 +9,9 @@ from pathlib import Path
 
 from core.db import MIGRATION_NAME
 from core.registry import ModuleDeclaration
-from core.sql_text import plain_sql, without_trigger_bodies
+from core.sql_text import plain_sql, plain_statements
 from standards.layout_rule import declarations
-from standards.repo import parse, python_files
+from standards.repo import ROOT_FILES, parse, python_files
 from standards.violation import Violation
 
 CREATED = re.compile(
@@ -20,17 +20,53 @@ CREATED = re.compile(
 )
 RENAME = re.compile(r"\balter\s+table\s+\S+\s+rename\s+to\b")
 DDL = re.compile(
-    r"\bcreate\s+(?:unique\s+|temp\s+|temporary\s+|virtual\s+)*(table|index|view|trigger)\s+(?:if\s+not\s+exists\s+)?"
-    r"[\w.]+\s*(\(|as\b|on\b|using\b|after\b|before\b|instead\b)"
-    r"|\bdrop\s+(table|index|view|trigger)\s+(if\s+exists\s+)?[\w.]+\s*(;|$)"
-    r"|\balter\s+table\s+[\w.]+\s+(add|drop|rename)\b"
+    r"\b(create|drop)\s+(?:unique\s+|temp\s+|temporary\s+|virtual\s+)*(table|index|view|trigger)\b"
+    r"|\balter\s+table\b"
 )
-SQL = re.compile(r"\b(select\s.+\sfrom|insert\s+into|update\s+\w+\s+set|delete\s+from)\b")
+# SQL words as SQL is written, in capitals. Outside modules no string may hold one, however the string is built
+# (joined, formatted or filled in later), since the pieces of SQL are themselves strings.
+HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}  # a web method name on its own is not SQL
+SQL_WORDS = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM)\b")
+SQL = re.compile(
+    r"\b(select\s.+\sfrom|insert\s+(or\s+\w+\s+)?into|replace\s+into|update\s+(or\s+\w+\s+)?\w+\s+set|delete\s+from)\b"
+)
 CORE_SQL_FILES = ("core/db.py", "core/sql_text.py", "core/access.py")  # the database plumbing itself
 
 
+def _joined(node: ast.expr) -> str | None:
+    """Return the text a string expression builds: a literal, an f-string or literals joined with +, else None.
+
+    The parts an f-string fills in at run time are shown as x, so f"CREATE TABLE {name} (...)" still reads as SQL.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_filled(v) for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _joined(node.left), _joined(node.right)
+        return left + right if left is not None and right is not None else None
+    return None
+
+
+def _filled(part: ast.expr) -> str:
+    """Return the text one part of an f-string gives: its literal text, a literal filled in, or x."""
+    if isinstance(part, ast.Constant):
+        return str(part.value)
+    if isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Constant):
+        return str(part.value.value)
+    return " x "
+
+
+def _raw_strings(path: Path) -> list[str]:
+    """Return every literal string in a Python file, docstrings and f-string pieces included, as written."""
+    return [n.value for n in ast.walk(parse(path)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
 def _strings(path: Path) -> list[str]:
-    """Return every string in a Python file except docstrings, as plain SQL text."""
+    """Return every string a Python file builds, except docstrings, as plain SQL text.
+
+    Literals, f-strings and literals joined with + are all read, the joined text as well as each part.
+    """
     tree = parse(path)
     docstrings = {
         id(n.body[0].value)
@@ -40,11 +76,12 @@ def _strings(path: Path) -> list[str]:
         and isinstance(n.body[0], ast.Expr)
         and isinstance(n.body[0].value, ast.Constant)
     }
-    return [
-        plain_sql(n.value)
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings
-    ]
+    found = []
+    for node in ast.walk(tree):
+        text = _joined(node) if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)) else None
+        if text is not None and id(node) not in docstrings:
+            found.append(plain_sql(text))
+    return found
 
 
 def _migration_problems(root: Path, d: ModuleDeclaration) -> tuple[list[str], set[str]]:
@@ -52,11 +89,11 @@ def _migration_problems(root: Path, d: ModuleDeclaration) -> tuple[list[str], se
     problems, tables = [], set()
     folder = d.folder / "migrations"
     for path in sorted(folder.iterdir()) if folder.is_dir() else []:
-        rel = path.relative_to(root)
+        rel = path.relative_to(root).as_posix()
         if not path.is_file() or not MIGRATION_NAME.match(path.name):
             problems.append(f"{rel} is not a correctly named migration (0001_name.sql)")
             continue
-        text = without_trigger_bodies(plain_sql(path.read_text(encoding="utf-8-sig")))
+        text = " ; ".join(plain_statements(path.read_text(encoding="utf-8-sig")))
         if RENAME.search(text):
             problems.append(f"{rel} renames a table; create the new table under a declared name instead")
         for kind, name in CREATED.findall(text):
@@ -75,8 +112,9 @@ def _cross_module_references(root: Path, d: ModuleDeclaration, owner: dict[str, 
         text = plain_sql(path.read_text(encoding="utf-8-sig"))
         for table, module in sorted(owner.items()):
             if module != d.name and re.search(rf"\b{re.escape(table)}\b", text):
+                rel = path.relative_to(root).as_posix()
                 problems.append(
-                    f"{path.relative_to(root)} names {module}'s table {table}; modules refer to each other's "
+                    f"{rel} names {module}'s table {table}; modules refer to each other's "
                     "records by id only, with no foreign key, trigger or view across modules"
                 )
     return problems
@@ -88,10 +126,10 @@ def _module_problems(root: Path, d: ModuleDeclaration, owner: dict[str, str]) ->
     problems += _cross_module_references(root, d, owner)
     for path in sorted(d.folder.rglob("migrations")):
         if path.is_dir() and path != d.folder / "migrations":
-            problems.append(f"{path.relative_to(root)}: migrations belong only in {d.name}/migrations/")
+            problems.append(f"{path.relative_to(root).as_posix()}: migrations belong only in {d.name}/migrations/")
     for path in python_files(root, f"modules/{d.name}"):
         if any(DDL.search(text) for text in _strings(path)):
-            problems.append(f"{path.relative_to(root)} changes the schema outside a migration")
+            problems.append(f"{path.relative_to(root).as_posix()} changes the schema outside a migration")
     declared = {t.lower() for t in d.owns_tables}
     problems += [
         f"{d.name} declares table {t}; names must start with {d.name}_"
@@ -104,14 +142,17 @@ def _module_problems(root: Path, d: ModuleDeclaration, owner: dict[str, str]) ->
 
 
 def _outside_modules(root: Path) -> list[str]:
-    """Return SQL found in core, app or tools, where no feature data may be touched."""
+    """Return SQL found in core, app, tools or the root conftest.py, where no feature data may be touched."""
     problems = []
-    for folder in ("core", "app", "tools"):
-        for path in python_files(root, folder):
-            rel = path.relative_to(root)
-            if folder == "core" and str(rel) in CORE_SQL_FILES:
+    root_files = [root / name for name in ROOT_FILES if (root / name).is_file()]
+    for folder in ("core", "app", "tools", None):
+        for path in python_files(root, folder) if folder else root_files:
+            rel = path.relative_to(root).as_posix()
+            if folder == "core" and rel in CORE_SQL_FILES:
                 continue
-            if any(SQL.search(t) or DDL.search(t) for t in _strings(path)):
+            if any(SQL.search(t) or DDL.search(t) for t in _strings(path)) or any(
+                SQL_WORDS.search(t) and t.strip() not in HTTP_METHODS for t in _raw_strings(path)
+            ):
                 problems.append(f"{rel} holds SQL; only modules touch data, through their own tables")
     return problems
 
