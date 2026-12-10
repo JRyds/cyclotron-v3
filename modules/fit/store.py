@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from core.db import Database
 from modules.fit.values import message_time
 
 FILE_COLUMNS = (
@@ -50,7 +51,7 @@ class FitMessage:
     fields: dict
 
 
-def _first(conn: sqlite3.Connection, sql: str, params: tuple) -> sqlite3.Row | None:
+def _first(conn: Database, sql: str, params: tuple) -> sqlite3.Row | None:
     """Return the first row a query gives, or None."""
     return next(iter(conn.execute(sql, params)), None)
 
@@ -63,13 +64,13 @@ def _file(row: sqlite3.Row) -> FitFile:
     return FitFile(**values)
 
 
-def existing_id(conn: sqlite3.Connection, athlete_id: int, sha256: str) -> int | None:
+def existing_id(conn: Database, athlete_id: int, sha256: str) -> int | None:
     """Return the id of the athlete's file with these exact bytes, if already stored."""
     found = _first(conn, "SELECT id FROM fit_files WHERE athlete_id = ? AND sha256 = ?", (athlete_id, sha256))
     return found["id"] if found is not None else None
 
 
-def insert_file(conn: sqlite3.Connection, values: dict) -> int:
+def insert_file(conn: Database, values: dict) -> int:
     """Store a file's row and return its id."""
     names = [n.strip() for n in FILE_COLUMNS.split(",")]
     marks = ", ".join("?" for _ in names)
@@ -77,7 +78,7 @@ def insert_file(conn: sqlite3.Connection, values: dict) -> int:
     return int(cursor.lastrowid)
 
 
-def insert_messages(conn: sqlite3.Connection, file_id: int, message: str, items: list[tuple]) -> None:
+def insert_messages(conn: Database, file_id: int, message: str, items: list[tuple]) -> None:
     """Store one message type of a file, given as (session_no, fields) per message in file order."""
     columns = sorted({key for _, fields in items for key in fields})
     rows = [[fields.get(c) for c in columns] for _, fields in items]
@@ -93,7 +94,7 @@ def _json(value: object) -> str:
     return json.dumps(value, allow_nan=False, separators=(",", ":"))
 
 
-def files_of(conn: sqlite3.Connection, athlete_id: int) -> list[FitFile]:
+def files_of(conn: Database, athlete_id: int) -> list[FitFile]:
     """Return an athlete's files, newest ride first."""
     rows = conn.execute(
         f"SELECT {SUMMARY_COLUMNS} FROM fit_files WHERE athlete_id = ? ORDER BY start_utc DESC, id DESC", (athlete_id,)
@@ -101,19 +102,19 @@ def files_of(conn: sqlite3.Connection, athlete_id: int) -> list[FitFile]:
     return [_file(r) for r in rows]
 
 
-def file_by_id(conn: sqlite3.Connection, file_id: int) -> FitFile | None:
+def file_by_id(conn: Database, file_id: int) -> FitFile | None:
     """Return one file's summary, or None."""
     found = _first(conn, f"SELECT {SUMMARY_COLUMNS} FROM fit_files WHERE id = ?", (file_id,))
     return _file(found) if found is not None else None
 
 
-def content_of(conn: sqlite3.Connection, file_id: int) -> bytes | None:
+def content_of(conn: Database, file_id: int) -> bytes | None:
     """Return a file's original bytes, or None."""
     found = _first(conn, "SELECT content FROM fit_files WHERE id = ?", (file_id,))
     return bytes(found["content"]) if found is not None else None
 
 
-def messages_of(conn: sqlite3.Connection, file_id: int, message: str) -> list[FitMessage]:
+def messages_of(conn: Database, file_id: int, message: str) -> list[FitMessage]:
     """Return a file's messages of one type, in file order. Fields a message did not hold are left out."""
     sql = "SELECT columns, rows, session_nos FROM fit_messages WHERE file_id = ? AND message = ?"
     found = _first(conn, sql, (file_id, message))
@@ -128,7 +129,7 @@ def messages_of(conn: sqlite3.Connection, file_id: int, message: str) -> list[Fi
     return out
 
 
-def message_counts(conn: sqlite3.Connection, file_id: int) -> dict[str, int]:
+def message_counts(conn: Database, file_id: int) -> dict[str, int]:
     """Return how many messages of each type a file holds."""
     rows = conn.execute(
         "SELECT message, message_count FROM fit_messages WHERE file_id = ? ORDER BY message", (file_id,)
@@ -136,6 +137,6 @@ def message_counts(conn: sqlite3.Connection, file_id: int) -> dict[str, int]:
     return {r["message"]: r["message_count"] for r in rows}
 
 
-def remove(conn: sqlite3.Connection, file_id: int) -> bool:
+def remove(conn: Database, file_id: int) -> bool:
     """Delete a file and its messages. Return True if it existed."""
     return conn.execute("DELETE FROM fit_files WHERE id = ?", (file_id,)).rowcount > 0

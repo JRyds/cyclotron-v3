@@ -6,6 +6,7 @@ from pathlib import Path
 from core.order import OrderError, build_order
 from standards.layout_rule import declarations, interface_names
 from standards.repo import (
+    ROOT_FILES,
     dotted,
     dynamic_loading,
     imported_from,
@@ -18,9 +19,23 @@ from standards.violation import Violation
 
 FORBIDDEN = {"module": ("standards", "tools", "tests"), "app": ("standards", "tools", "tests"), "tools": ("tests",)}
 # A module is handed its database connection; it may name these types but never open or widen a connection.
-SQLITE_TYPES = {"Connection", "Row", "Cursor", "Error", "IntegrityError", "DatabaseError", "OperationalError"}
-MODULE_ALLOWED_FROM = {"sqlite3": SQLITE_TYPES, "core.db": {"transaction"}}
-MODULE_FORBIDDEN = ("core.access", "core.registry", "core.order", "tools")
+# Connection and Cursor are left out: in Python they can be called to open a connection.
+SQLITE_TYPES = {"Row", "Error", "IntegrityError", "DatabaseError", "OperationalError"}
+MODULE_ALLOWED_FROM = {"sqlite3": SQLITE_TYPES, "core.db": {"transaction", "Database"}}
+MODULE_FORBIDDEN = ("core.access", "core.registry", "core.order", "tools", "_sqlite3", "gc", "inspect", "ctypes")
+ATTRIBUTE_CALLS = {"getattr", "setattr", "delattr", "vars", "hasattr"}
+# sqlite3 connection methods that would switch off, get round or copy the database's own limits.
+WIDENING_METHODS = {
+    "set_authorizer",
+    "backup",
+    "iterdump",
+    "serialize",
+    "deserialize",
+    "enable_load_extension",
+    "load_extension",
+    "executescript",
+    "setlimit",
+}
 
 
 def _modules_import_problem(name: str, own: str | None, deps: tuple[str, ...], exports: dict) -> str | None:
@@ -54,18 +69,62 @@ def _database_reach(root: Path, path: Path) -> list[str]:
     """Return ways a module file could open or widen a database connection itself."""
     tree = parse(path)
     problems = []
+    sqlite_names = {
+        (a.asname or a.name)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Import)
+        for a in n.names
+        if a.name == "sqlite3"
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import) and any(segments_match(a.name, "core") for a in node.names):
             problems.append("imports core as a whole; import only the names it needs, such as transaction")
+        elif isinstance(node, ast.Attribute) and node.attr in WIDENING_METHODS:
+            problems.append(f"line {node.lineno}: uses {node.attr}, which would widen or copy the database connection")
         elif isinstance(node, ast.Attribute):
-            chain = dotted(node) or ""
-            parts = chain.split(".")
-            if parts[0] == "sqlite3" and len(parts) == 2 and parts[1] not in SQLITE_TYPES:
-                problems.append(f"uses {chain}; a module may name sqlite3 types but never open a database")
+            parts = (dotted(node) or "").split(".")
+            if parts[0] in sqlite_names and len(parts) == 2 and parts[1] not in SQLITE_TYPES:
+                problems.append(f"uses sqlite3.{parts[1]}; a module may name sqlite3 types but never open a database")
     for module, name in imported_from(root, path):
         if module == "core" and name in ("db", "access", "registry", "order"):
             problems.append(f"imports core.{name} as a whole; modules are handed their connection")
+    return problems + _private_reach(tree)
+
+
+def _private_reach(tree: ast.Module) -> list[str]:
+    """Return reaches into another object's private parts, which is how a handed connection could be unwrapped."""
+    problems = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.endswith("__"):
+            owner = node.value
+            if not (isinstance(owner, ast.Name) and owner.id in ("self", "cls")):
+                problems.append(f"line {node.lineno}: reaches into private {node.attr} of another object")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ATTRIBUTE_CALLS:
+            name = node.args[1] if len(node.args) > 1 else None
+            plain = isinstance(name, ast.Constant) and isinstance(name.value, str) and not name.value.startswith("_")
+            if node.func.id == "vars" or not plain:
+                problems.append(f"line {node.lineno}: {node.func.id}() with a name that is not plain text")
     return problems
+
+
+def _module_values(tree: ast.Module) -> set[str]:
+    """Return the names a file binds to whole modules (import x, import x as y, from modules.a import interface)."""
+    names = {(a.asname or a.name.split(".")[0]) for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("modules."):
+            names |= {a.asname or a.name for a in node.names if a.name == "interface"}
+    return names
+
+
+def _modules_passed_around(tree: ast.Module) -> list[str]:
+    """Return places where an imported module is used as a value (x = iface), which would hide what is used."""
+    modules = _module_values(tree)
+    attribute_bases = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    return [
+        f"line {n.lineno}: uses the module {n.id} as a value; use its names directly"
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in modules and id(n) not in attribute_bases
+    ]
 
 
 def _interface_attribute_uses(path: Path) -> list[str]:
@@ -77,6 +136,8 @@ def _interface_attribute_uses(path: Path) -> list[str]:
             for a in node.names:
                 if a.name.startswith("modules.") and a.name.endswith(".interface") and a.asname:
                     aliases[a.asname] = a.name
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("modules."):
+            aliases |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names if a.name == "interface"}
     uses = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
@@ -93,6 +154,7 @@ def _file_problems(root: Path, path: Path, scope: tuple[str, str | None, tuple[s
     """Return every import problem in one file of a module, of app/ or of tools/."""
     kind, own, deps = scope
     problems = [f"{p}: runtime loading is not allowed" for p in dynamic_loading(path)]
+    problems += _modules_passed_around(parse(path))
     if own is not None:
         problems += _database_reach(root, path)
     for name in sorted(resolved_imports(root, path) | set(_interface_attribute_uses(path))):
@@ -119,8 +181,12 @@ def check_imports(root: Path) -> list[Violation]:
     out = []
     for folder, scope in scopes:
         for path in python_files(root, folder):
-            rel = path.relative_to(root)
+            rel = path.relative_to(root).as_posix()
             out.extend(Violation("S3 imports", f"{rel} {p}") for p in _file_problems(root, path, scope, exports))
+    for path in sorted(p for p in root.glob("*.py") if p.name in ROOT_FILES):
+        scope = ("tools", None, everyone)  # root conftest.py: shared test setup, held to the same rules as tools/
+        rel = path.relative_to(root).as_posix()
+        out.extend(Violation("S3 imports", f"{rel} {p}") for p in _file_problems(root, path, scope, exports))
     return out
 
 
@@ -137,7 +203,7 @@ def check_core(root: Path) -> list[Violation]:
     """S7: core holds no feature code: it imports no module, standards, tools or tests, and loads nothing at runtime."""
     out = []
     for path in python_files(root, "core"):
-        rel = path.relative_to(root)
+        rel = path.relative_to(root).as_posix()
         out.extend(Violation("S7 core", f"{rel} {p}") for p in dynamic_loading(path))
         for name in sorted(resolved_imports(root, path)):
             if any(segments_match(name, f) for f in ("modules", "standards", "tools", "tests", "app")):

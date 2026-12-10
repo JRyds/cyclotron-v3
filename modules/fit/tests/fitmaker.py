@@ -14,7 +14,7 @@ ENUM, UINT8, UINT16, SINT32, UINT32, UINT32Z = (
     (0x86, "I"),
     (0x8C, "I"),
 )
-FILE_ID, SESSION, LAP, RECORD, ACTIVITY, PROFILE_ONLY = 0, 18, 19, 20, 34, 9999  # global message numbers
+FILE_ID, SPORT, SESSION, LAP, RECORD, ACTIVITY, PROFILE_ONLY = 0, 12, 18, 19, 20, 34, 9999  # global message numbers
 
 
 def crc(data: bytes, value: int = 0) -> int:
@@ -26,11 +26,15 @@ def crc(data: bytes, value: int = 0) -> int:
     return value
 
 
-def message(number: int, fields: list[tuple[int, tuple[int, str], int]]) -> bytes:
-    """Return a definition message and one data message, both on local message 0. Fields are (num, type, raw)."""
-    definition = struct.pack("<BBBHB", 0x40, 0, 0, number, len(fields))
-    definition += b"".join(struct.pack("<BBB", n, struct.calcsize(fmt), code) for n, (code, fmt), _ in fields)
-    data = b"\x00" + b"".join(struct.pack("<" + fmt, raw) for _, (_, fmt), raw in fields)
+def message(number: int, fields: list[tuple[int, tuple[int, str], int | tuple[int, ...]]]) -> bytes:
+    """Return a definition message and one data message, both on local message 0. Fields are (num, type, raw).
+
+    A raw value given as a tuple is written as a FIT array of that many values.
+    """
+    values = [(n, code, fmt, raw if isinstance(raw, tuple) else (raw,)) for n, (code, fmt), raw in fields]
+    definition = struct.pack("<BBBHB", 0x40, 0, 0, number, len(values))
+    definition += b"".join(struct.pack("<BBB", n, struct.calcsize(fmt) * len(r), code) for n, code, fmt, r in values)
+    data = b"\x00" + b"".join(struct.pack("<" + fmt * len(r), *r) for _, _, fmt, r in values)
     return definition + data
 
 

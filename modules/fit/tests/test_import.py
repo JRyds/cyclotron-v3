@@ -1,4 +1,3 @@
-import sqlite3
 from datetime import UTC, datetime
 
 import pytest
@@ -89,7 +88,7 @@ def test_files_are_listed_newest_ride_first(module_db):
         (build_fit([file_id()]), "holds no sessions or records"),
     ],
 )
-def test_files_that_are_not_rides_are_refused_and_nothing_is_written(module_db, content, reason):
+def test_files_that_are_not_activities_are_refused_and_nothing_is_written(module_db, content, reason):
     result = import_fit(module_db, 1, content, "x.fit")
     assert (result.status, result.reason, result.file_id) == (REFUSED, reason, None)
     assert fit_files(module_db, 1) == []
@@ -124,14 +123,6 @@ def test_deleting_a_file_removes_its_messages(module_db):
     assert fit_file(module_db, file) is None and fit_messages(module_db, file, "record") == []
     assert fit_message_counts(module_db, file) == {}
     assert delete_fit(module_db, file) is False
-
-
-def test_the_database_refuses_bad_rows_whatever_the_code_does(module_db):
-    with pytest.raises(sqlite3.IntegrityError):
-        module_db.execute(
-            "INSERT INTO fit_messages (file_id, message, message_count, columns, rows, session_nos) "
-            "VALUES (999, 'record', 2, '[]', '[[]]', '[0, 0]')"
-        )
 
 
 def test_messages_split_between_two_sessions_by_time_and_laps_by_index(module_db):

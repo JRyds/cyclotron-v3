@@ -23,7 +23,7 @@ def collect(repos: list[Path]) -> dict[str, object]:
             if any(part in (".git", "node_modules", ".venv") for part in path.parts):
                 continue
             for name, hashes in function_fingerprints(path).items():
-                functions[f"{repo.name}/{path.relative_to(repo)}:{name}"] = hashes
+                functions[f"{repo.name}/{path.relative_to(repo).as_posix()}:{name}"] = hashes
     counts = Counter(h for hashes in functions.values() for h in hashes)
     return {"common": sorted(h for h, n in counts.items() if n >= COMMON_IN), "functions": functions}
 

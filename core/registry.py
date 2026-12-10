@@ -63,7 +63,11 @@ def read_declaration(folder: Path) -> ModuleDeclaration:
     path = folder / "module.py"
     if not path.is_file():
         raise DeclarationError(f"{folder.name}: missing module.py")
-    values = _field_values(folder, ast.parse(path.read_text(encoding="utf-8")))
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    except (SyntaxError, UnicodeDecodeError, ValueError) as exc:
+        raise DeclarationError(f"{folder.name}: module.py is not valid Python ({exc})") from exc
+    values = _field_values(folder, tree)
     _validate(folder, values)
     return ModuleDeclaration(
         folder=folder,

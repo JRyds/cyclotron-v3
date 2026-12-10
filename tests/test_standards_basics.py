@@ -66,3 +66,17 @@ def test_every_rule_has_a_broken_example(tmp_path: Path) -> None:
         rule_ids |= rules_broken(root)
     assert set(BROKEN_CASES) == rule_ids
     assert len(BROKEN_CASES) == len(ALL_RULES)
+
+
+def test_a_file_over_400_lines_breaks_s6_and_one_at_400_does_not(tmp_path: Path) -> None:
+    make_module(tmp_path, "fit", files={"long.py": "X = 1\n" * 400})
+    assert rules_broken(tmp_path) == set()
+    make_module(tmp_path, "health", files={"long.py": "X = 1\n" * 401})
+    assert [v.detail for v in run_all(tmp_path)] == ["modules/health/long.py is over 400 lines"]
+
+
+def test_depending_on_a_module_that_does_not_exist_breaks_s4(tmp_path: Path) -> None:
+    make_module(tmp_path, "health", depends_on=("weather",))
+    assert [(v.rule, v.detail) for v in run_all(tmp_path) if v.rule == "S4 order"] == [
+        ("S4 order", "health depends on unknown module(s): weather")
+    ]

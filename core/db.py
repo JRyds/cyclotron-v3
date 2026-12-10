@@ -1,14 +1,16 @@
 """SQLite connection and per-module migrations. Each module brings its own numbered .sql files."""
 
 import hashlib
+import itertools
 import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Protocol
 
 from core.config import db_path
-from core.sql_text import plain_sql, without_trigger_bodies
+from core.sql_text import plain_statements
 
 MIN_SQLITE = (3, 38, 0)
 MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -36,9 +38,47 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+class Database(Protocol):
+    """The connection a module is handed: it can read and write rows of its own tables, and nothing else."""
+
+    @property
+    def in_transaction(self) -> bool:
+        """True while changes are open and not yet committed."""
+
+    def execute(self, sql: str, parameters: Any = ()) -> Any:
+        """Run one statement."""
+
+    def executemany(self, sql: str, rows: Any) -> Any:
+        """Run one statement once for each set of values."""
+
+    def commit(self) -> None:
+        """Save open changes."""
+
+    def rollback(self) -> None:
+        """Throw away open changes."""
+
+
+_SAVEPOINTS = itertools.count(1)
+
+
 @contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Commit on success and roll back on any error."""
+def transaction(conn: Database) -> Iterator[Database]:
+    """Commit on success and roll back on any error.
+
+    Inside a transaction the caller already has open, it works on a savepoint instead, so the caller's own
+    changes are neither committed nor thrown away by it.
+    """
+    if conn.in_transaction:
+        name = f"inner_{next(_SAVEPOINTS)}"
+        conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield conn
+        except Exception:
+            conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+            raise
+        conn.execute(f"RELEASE {name}")
+        return
     try:
         yield conn
         conn.commit()
@@ -56,8 +96,7 @@ def _numbered(migrations_dir: Path) -> list[tuple[int, Path, str]]:
         if not match:
             raise MigrationError(f"Misnamed file in migrations: {path}")
         text = path.read_text(encoding="utf-8-sig")
-        statements = without_trigger_bodies(plain_sql(text)).split(";")
-        if any(TRANSACTION_CONTROL.match(statement) for statement in statements):
+        if any(TRANSACTION_CONTROL.match(statement) for statement in plain_statements(text)):
             raise MigrationError(f"{path} controls transactions itself; migrations run inside one transaction")
         found.append((int(match.group(1)), path, text))
     for expected, (number, path, _) in enumerate(found, start=1):

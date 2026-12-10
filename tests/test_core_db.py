@@ -127,3 +127,46 @@ def test_trigger_with_end_is_allowed(tmp_path: Path) -> None:
     conn = connect(tmp_path / "t.db")
     assert apply_migrations(conn, "fit", _migrations(tmp_path, {"0001_x.sql": sql})) == [1]
     assert conn.execute("SELECT n FROM a").fetchone()[0] == 1
+
+
+HIDDEN_BEHIND_TEXT = {
+    "comment marker in a string": (
+        "CREATE TABLE a (id INTEGER);\nSELECT '/*';\nCOMMIT;\nSELECT '*/';\nCREATE TABLE b (;"
+    ),
+    "quoted case in a trigger": (
+        'CREATE TABLE a (id INTEGER, "case" INTEGER);\n'
+        'CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT "case" FROM a; END;\nCOMMIT;\nCREATE TABLE b (;'
+    ),
+    "end as a quoted name": 'CREATE TABLE a (id INTEGER, "end" INTEGER);\nCOMMIT;\nCREATE TABLE b (;',
+}
+
+
+@pytest.mark.parametrize("case", sorted(HIDDEN_BEHIND_TEXT))
+def test_commit_hidden_by_strings_or_quoted_names_is_refused(tmp_path: Path, case: str) -> None:
+    mig = _migrations(tmp_path, {"0001_x.sql": HIDDEN_BEHIND_TEXT[case]})
+    conn = connect(tmp_path / "t.db")
+    with pytest.raises(MigrationError, match="controls transactions"):
+        apply_migrations(conn, "fit", mig)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'a'").fetchone() is None
+
+
+def test_an_empty_or_missing_migrations_folder_applies_nothing(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    (tmp_path / "empty").mkdir()
+    assert apply_migrations(conn, "fit", tmp_path / "empty") == []
+    assert apply_migrations(conn, "fit", tmp_path / "absent") == []
+
+
+def test_a_transaction_inside_an_open_one_keeps_the_outer_changes_open(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE a (id INTEGER) STRICT")
+    conn.execute("INSERT INTO a VALUES (1)")
+    with transaction(conn):
+        conn.execute("INSERT INTO a VALUES (2)")
+    with pytest.raises(ValueError), transaction(conn):
+        conn.execute("INSERT INTO a VALUES (3)")
+        raise ValueError("stop")
+    assert conn.in_transaction
+    assert [r[0] for r in conn.execute("SELECT id FROM a ORDER BY id")] == [1, 2]
+    conn.rollback()
+    assert conn.execute("SELECT COUNT(*) FROM a").fetchone()[0] == 0

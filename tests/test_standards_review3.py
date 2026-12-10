@@ -24,12 +24,10 @@ END;
 """
 RIDES_STORE = '''"""Rides data access."""
 
-from sqlite3 import Connection
-
-from core.db import transaction
+from core.db import Database, transaction
 
 
-def add_ride(conn: Connection, minutes: int, tags: list[str]) -> int:
+def add_ride(conn: Database, minutes: int, tags: list[str]) -> int:
     """Store a ride and its tags, returning its id."""
     with transaction(conn):
         ride_id = conn.execute(
@@ -39,7 +37,7 @@ def add_ride(conn: Connection, minutes: int, tags: list[str]) -> int:
     return ride_id
 
 
-def rides_tagged(conn: Connection, tags: list[str]) -> list[int]:
+def rides_tagged(conn: Database, tags: list[str]) -> list[int]:
     """Return ids of rides with any of the given tags."""
     sql = "SELECT DISTINCT ride_id FROM rides_tag WHERE tag IN (SELECT value FROM json_each(?)) ORDER BY 1"
     import json
@@ -142,7 +140,8 @@ def test_half_built_module_does_not_break_other_modules(tmp_path: Path) -> None:
 
 GOOD = {
     "error message mentioning a table": "ERRORS = {'missing': 'Could not create summary table for this ride'}\n",
-    "sqlite3 type hints": "import sqlite3\n\n\ndef f(conn: sqlite3.Connection) -> sqlite3.Row:\n    return conn\n",
+    "sqlite3 type hints": "import sqlite3\n\n\ndef f(row: sqlite3.Row) -> sqlite3.Row:\n    return row\n",
+    "database type hint": "from core.db import Database\n\n\ndef f(conn: Database) -> Database:\n    return conn\n",
     "skipif with a running test": "",
 }
 

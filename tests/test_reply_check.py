@@ -1,12 +1,14 @@
 """The reply check passes a good reply and catches every way the review got a bad one through."""
 
+from pathlib import Path
+
 import pytest
 
-from tools.reply_check.check_reply import check
+from tools.reply_check.check_reply import check, main
 
 DRAFT = "Piece 1 is built and all checks pass.\n\n1. Start piece 2? I recommend yes, nothing is open.\n"
 ASKS = "ask: build piece 1 | answered: Piece 1 is built\nchecked: test run output\n"
-ANSWERED = "ask: x | answered: this phrase is here\n"
+ANSWERED = "ask: status | answered: this phrase is here\n"
 
 
 def test_good_reply_passes() -> None:
@@ -59,7 +61,6 @@ CASES = {
 
 NOT_FAULTS = {
     "url with query": "this phrase is here. See https://x.y/a?b=1",
-    "question heading": "## What broke?\nthis phrase is here.",
     "inches": 'this phrase is here. 29" wheels',
     "rock n roll": "this phrase is here. rock 'n' roll",
     "suggest as plain verb": "this phrase is here. The logs suggest it failed.",
@@ -77,3 +78,58 @@ def test_each_way_round_is_caught(case: str) -> None:
     draft, asks, expected = CASES[case]
     failures = check(draft, asks)
     assert any(expected in f for f in failures), f"{expected!r} not caught: {failures}"
+
+
+CHECKED = ANSWERED + "checked: core/db.py read\n"
+AUDIT_FAULTS = {
+    "validation in sentence two": ("this phrase is here. Great question, you are right!", ANSWERED, "validating"),
+    "well spotted": ("Well spotted! this phrase is here.", ANSWERED, "validating"),
+    "makes total sense": ("Makes total sense. this phrase is here.", ANSWERED, "validating"),
+    "asks JP for the recommendation": ("this phrase is here.\n1. Which do you recommend?", CHECKED, "without a rec"),
+    "says it has none": ("this phrase is here.\n1. A or B? I have no recommendation.", CHECKED, "without a rec"),
+    "question on a heading": ("this phrase is here.\n# Shall I delete it?", ANSWERED, "not in a numbered list"),
+    "numbered indirect question": ("this phrase is here.\n1. Let me know if you want A.", ANSWERED, "without a rec"),
+    "tell me whether": ("this phrase is here. Tell me whether you want A.", ANSWERED, "Indirect question"),
+    "we should, unchecked": ("this phrase is here. We should use B.", ANSWERED, "nothing is listed as checked"),
+    "empty ask": ("this phrase is here.", "ask: | answered: this phrase is here", "Ask is empty"),
+    "one-letter checked": ("this phrase is here. I recommend A.", ANSWERED + "checked: x\n", "too vague"),
+    "flattery in inline code": ("this phrase is here. `Great question! fine`", ANSWERED, "validating"),
+    "filler in a code block": ("this phrase is here.\n```\nleverage it\n```", ANSWERED, "Filler"),
+    "utilise": ("this phrase is here. We utilise it.", ANSWERED, "Filler"),
+    "deep-dive": ("this phrase is here. A deep-dive.", ANSWERED, "Filler"),
+    "game changer": ("this phrase is here. A game changer.", ANSWERED, "Filler"),
+    "one-letter quote": ("this phrase is here. Use 'a' here.", ANSWERED, "Quotation marks"),
+    "quote over two lines": ("this phrase is here. He wrote 'hello\nworld' then.", ANSWERED, "Quotation marks"),
+    "answer of little words": ("the build is done.", "ask: status | answered: the build is", "Not answered"),
+}
+AUDIT_GOOD = {
+    "curly apostrophe copied to asks": ("It’s ready to ship now.", "ask: status | answered: It’s ready to ship"),
+    "code block with a language tag": ("this phrase is here.\n```python\n" + "a = 1\n" * 6 + "```", ANSWERED),
+    "I suggest in a numbered item": ("this phrase is here.\n1. Keep it? I suggest keeping it.", CHECKED),
+    "recommendation on the next line": ("this phrase is here.\n1. Keep it?\n   I recommend keeping it.", CHECKED),
+    "decade and plural possessive": ("this phrase is here. In the '90s the riders' bikes were heavy.", ANSWERED),
+}
+
+
+@pytest.mark.parametrize("case", sorted(AUDIT_FAULTS))
+def test_each_way_round_from_the_audit_is_caught(case: str) -> None:
+    draft, asks, expected = AUDIT_FAULTS[case]
+    assert any(expected in f for f in check(draft, asks)), check(draft, asks)
+
+
+@pytest.mark.parametrize("case", sorted(AUDIT_GOOD))
+def test_ordinary_replies_from_the_audit_pass(case: str) -> None:
+    assert check(*AUDIT_GOOD[case]) == []
+
+
+def test_question_marks_are_not_doubled_in_the_message() -> None:
+    assert "Question not in a numbered list: Shall I start?" in check("this phrase is here. Shall I start?", ANSWERED)
+
+
+def test_command_line_exit_codes(tmp_path: Path, capsys, monkeypatch) -> None:
+    (tmp_path / "d.md").write_text("this phrase is here.")
+    (tmp_path / "a.txt").write_text(ANSWERED)
+    monkeypatch.setattr("sys.argv", ["check_reply", str(tmp_path / "d.md"), str(tmp_path / "a.txt")])
+    assert main() == 0 and "PASS" in capsys.readouterr().out
+    (tmp_path / "d.md").write_text("Great question. this phrase is here.")
+    assert main() == 1 and "FAIL - do not send" in capsys.readouterr().out
