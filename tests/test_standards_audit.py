@@ -313,3 +313,9 @@ def test_ordinary_app_text_with_capital_words_is_not_sql(tmp_path: Path, text: s
 def test_tests_that_check_nothing_do_not_count(tmp_path: Path, text: str) -> None:
     (make_module(tmp_path, "fit") / "tests" / "test_fit_example.py").write_text(text, encoding="utf-8")
     assert {v.rule for v in run_all(tmp_path)} == {"S2 layout"}
+
+
+def test_a_test_that_fails_on_purpose_counts(tmp_path: Path) -> None:
+    text = "import pytest\n\ndef test_a():\n    if 1 > 2:\n        pytest.fail('maths broke')\n"
+    (make_module(tmp_path, "fit") / "tests" / "test_fit_example.py").write_text(text, encoding="utf-8")
+    assert run_all(tmp_path) == []

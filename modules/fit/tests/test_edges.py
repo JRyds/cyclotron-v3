@@ -4,6 +4,7 @@ from datetime import datetime
 
 import pytest
 
+from modules.fit.importer import _start_seconds
 from modules.fit.interface import (
     ADDED,
     REFUSED,
@@ -138,3 +139,9 @@ def test_a_session_without_a_start_takes_the_first_dated_record_and_owns_every_r
 def test_a_time_without_a_zone_is_refused():
     with pytest.raises(ValueError, match="time zone"):
         import_fit(None, 1, build_fit([file_id(), session(START, 0)]), "x.fit", now=datetime(2026, 12, 10, 8, 0))
+
+
+def test_a_start_past_the_year_9999_is_not_a_date():
+    messages = {"session": [{"start_time": 1 << 40}], "record": [{"timestamp": START}]}
+    assert _start_seconds(messages) == START
+    assert _start_seconds({"record": [{"timestamp": 1 << 40}]}) is None
