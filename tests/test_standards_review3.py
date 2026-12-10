@@ -85,7 +85,7 @@ def _real_repo(tmp_path: Path) -> Path:
             "tests/test_rides_example.py": RIDES_TEST,
         },
     )
-    (repo / "modules" / "rides" / "migrations" / "0001_initial.sql").write_text(RIDES_SQL)
+    (repo / "modules" / "rides" / "migrations" / "0001_initial.sql").write_text(RIDES_SQL, encoding="utf-8")
     return repo
 
 
@@ -151,7 +151,8 @@ def test_good_code_is_accepted(tmp_path: Path, case: str) -> None:
     folder = make_module(tmp_path, "notes", files={"store.py": GOOD[case]})
     if case == "skipif with a running test":
         (folder / "tests" / "test_notes_example.py").write_text(
-            "import pytest\n\n\n@pytest.mark.skipif(False, reason='x')\ndef test_ok():\n    assert True\n"
+            "import pytest\n\n\n@pytest.mark.skipif(False, reason='x')\ndef test_ok():\n    assert True\n",
+            encoding="utf-8",
         )
     assert rules_broken(tmp_path) == set()
 
@@ -160,7 +161,7 @@ def test_json_each_is_allowed_by_the_guard(tmp_path: Path) -> None:
     conn = connect(tmp_path / "t.db")
     mig = tmp_path / "m"
     mig.mkdir()
-    (mig / "0001_x.sql").write_text("CREATE TABLE notes_note (tag TEXT) STRICT;")
+    (mig / "0001_x.sql").write_text("CREATE TABLE notes_note (tag TEXT) STRICT;", encoding="utf-8")
     apply_migrations(conn, "notes", mig)
     guarded = module_connection(("notes_note",), tmp_path / "t.db")
     guarded.execute("INSERT INTO notes_note VALUES ('a')")

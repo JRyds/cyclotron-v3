@@ -25,7 +25,11 @@ COPIES = {
 
 def _with_real_fingerprints(root: Path) -> None:
     """Give an example repo the real fingerprints of the old repos."""
-    write(root, "standards/old_fingerprints.json", (ROOT / "standards" / "old_fingerprints.json").read_text())
+    write(
+        root,
+        "standards/old_fingerprints.json",
+        (ROOT / "standards" / "old_fingerprints.json").read_text(encoding="utf-8"),
+    )
 
 
 @pytest.mark.parametrize("case", sorted(COPIES))

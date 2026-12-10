@@ -96,13 +96,13 @@ INTERFACE_LOOPHOLES = {
 @pytest.mark.parametrize("case", sorted(INTERFACE_LOOPHOLES))
 def test_interface_loopholes(tmp_path: Path, case: str) -> None:
     folder = make_module(tmp_path, "fit", files={"reader.py": "def parse():\n    return 1\n"})
-    (folder / "interface.py").write_text(INTERFACE_LOOPHOLES[case])
+    (folder / "interface.py").write_text(INTERFACE_LOOPHOLES[case], encoding="utf-8")
     assert "S2 layout" in rules_broken(tmp_path)
 
 
 def test_empty_test_file(tmp_path: Path) -> None:
     folder = make_module(tmp_path, "fit")
-    (folder / "tests" / "test_fit_example.py").write_text("")
+    (folder / "tests" / "test_fit_example.py").write_text("", encoding="utf-8")
     assert "S2 layout" in rules_broken(tmp_path)
 
 
@@ -119,7 +119,7 @@ DECLARATION_LOOPHOLES = {
 @pytest.mark.parametrize("case", sorted(DECLARATION_LOOPHOLES))
 def test_declaration_loopholes(tmp_path: Path, case: str) -> None:
     folder = make_module(tmp_path, "fit")
-    (folder / "module.py").write_text(DECLARATION_LOOPHOLES[case])
+    (folder / "module.py").write_text(DECLARATION_LOOPHOLES[case], encoding="utf-8")
     assert "S1 declaration" in rules_broken(tmp_path)
 
 

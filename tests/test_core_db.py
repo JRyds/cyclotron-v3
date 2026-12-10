@@ -23,18 +23,18 @@ def test_connection_settings(tmp_path: Path) -> None:
 def test_migrations_apply_once_per_module(tmp_path: Path) -> None:
     mig = tmp_path / "migrations"
     mig.mkdir()
-    (mig / "0001_initial.sql").write_text("CREATE TABLE fit_file (id INTEGER PRIMARY KEY) STRICT;")
+    (mig / "0001_initial.sql").write_text("CREATE TABLE fit_file (id INTEGER PRIMARY KEY) STRICT;", encoding="utf-8")
     conn = connect(tmp_path / "t.db")
     assert apply_migrations(conn, "fit", mig) == [1]
     assert apply_migrations(conn, "fit", mig) == []
-    (mig / "0002_more.sql").write_text("CREATE TABLE fit_lap (id INTEGER PRIMARY KEY) STRICT;")
+    (mig / "0002_more.sql").write_text("CREATE TABLE fit_lap (id INTEGER PRIMARY KEY) STRICT;", encoding="utf-8")
     assert apply_migrations(conn, "fit", mig) == [2]
 
 
 def test_failed_migration_leaves_nothing(tmp_path: Path) -> None:
     mig = tmp_path / "migrations"
     mig.mkdir()
-    (mig / "0001_bad.sql").write_text("CREATE TABLE a (id INTEGER) STRICT; CREATE TABLE broken (;")
+    (mig / "0001_bad.sql").write_text("CREATE TABLE a (id INTEGER) STRICT; CREATE TABLE broken (;", encoding="utf-8")
     conn = connect(tmp_path / "t.db")
     with pytest.raises(sqlite3.OperationalError):
         apply_migrations(conn, "fit", mig)
@@ -46,7 +46,7 @@ def test_misnamed_or_gapped_migrations_refused(tmp_path: Path, names: list[str])
     mig = tmp_path / "migrations"
     mig.mkdir()
     for name in names:
-        (mig / name).write_text("SELECT 1;")
+        (mig / name).write_text("SELECT 1;", encoding="utf-8")
     with pytest.raises(MigrationError):
         apply_migrations(connect(tmp_path / "t.db"), "fit", mig)
 
@@ -55,7 +55,7 @@ def _migrations(tmp_path: Path, files: dict[str, str]) -> Path:
     mig = tmp_path / "migrations"
     mig.mkdir()
     for name, text in files.items():
-        (mig / name).write_text(text)
+        (mig / name).write_text(text, encoding="utf-8")
     return mig
 
 
@@ -71,7 +71,7 @@ def test_edited_migration_is_refused(tmp_path: Path) -> None:
     mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE a (id INTEGER) STRICT;"})
     conn = connect(tmp_path / "t.db")
     apply_migrations(conn, "fit", mig)
-    (mig / "0001_x.sql").write_text("CREATE TABLE a2 (id INTEGER) STRICT;")
+    (mig / "0001_x.sql").write_text("CREATE TABLE a2 (id INTEGER) STRICT;", encoding="utf-8")
     with pytest.raises(MigrationError):
         apply_migrations(conn, "fit", mig)
 

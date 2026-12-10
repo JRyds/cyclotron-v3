@@ -37,12 +37,12 @@ def _migration(sql: str, depends_on: tuple[str, ...] = ()):
 
 def _interface(text: str, extra: dict | None = None):
     """Return a setup whose fit module has the given interface.py."""
-    return lambda r: (make_module(r, "fit", files=extra or {}) / "interface.py").write_text(text)
+    return lambda r: (make_module(r, "fit", files=extra or {}) / "interface.py").write_text(text, encoding="utf-8")
 
 
 def _tests(text: str):
     """Return a setup whose fit module's only test file holds the given text."""
-    return lambda r: (make_module(r, "fit") / "tests" / "test_fit_example.py").write_text(text)
+    return lambda r: (make_module(r, "fit") / "tests" / "test_fit_example.py").write_text(text, encoding="utf-8")
 
 
 HIDE = "SELECT '/*';\n{}\nSELECT '*/';\n"
@@ -156,7 +156,7 @@ CASES = {
     "__test__ false": (_tests("__test__ = False\n\ndef test_a():\n    pass\n"), "S2 layout", "no running test"),
     # D9: a declaration that is not valid Python
     "module.py syntax error": (
-        lambda r: (make_module(r, "fit") / "module.py").write_text("NAME = (\n"),
+        lambda r: (make_module(r, "fit") / "module.py").write_text("NAME = (\n", encoding="utf-8"),
         "S1 declaration",
         "not valid Python",
     ),
@@ -174,14 +174,14 @@ def test_each_way_round_is_caught_by_the_right_rule(tmp_path: Path, case: str) -
 
 def test_a_declaration_with_a_byte_order_mark_is_read(tmp_path: Path) -> None:
     folder = make_module(tmp_path, "fit")
-    text = (folder / "module.py").read_text()
+    text = (folder / "module.py").read_text(encoding="utf-8")
     (folder / "module.py").write_text("﻿" + text, encoding="utf-8")
     assert read_declaration(folder).name == "fit" and run_all(tmp_path) == []
 
 
 def test_a_broken_declaration_is_a_declaration_error_not_a_crash(tmp_path: Path) -> None:
     folder = make_module(tmp_path, "fit")
-    (folder / "module.py").write_text("NAME = (\n")
+    (folder / "module.py").write_text("NAME = (\n", encoding="utf-8")
     with pytest.raises(DeclarationError, match="not valid Python"):
         read_declaration(folder)
 

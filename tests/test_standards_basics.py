@@ -35,7 +35,7 @@ def test_build_order_follows_dependencies(tmp_path: Path) -> None:
 
 BROKEN_CASES = {
     "S1 declaration": lambda r: write(r, "modules/fit/module.py", 'NAME = "fit"\n') or make_module(r, "ok"),
-    "S2 layout": lambda r: (make_module(r, "fit") / "interface.py").write_text("x = 1\n"),
+    "S2 layout": lambda r: (make_module(r, "fit") / "interface.py").write_text("x = 1\n", encoding="utf-8"),
     "S3 imports": lambda r: (
         make_module(r, "fit"),
         make_module(r, "health", files={"service.py": "from modules.fit.reader import parse\n"}),

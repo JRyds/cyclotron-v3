@@ -127,9 +127,9 @@ def test_question_marks_are_not_doubled_in_the_message() -> None:
 
 
 def test_command_line_exit_codes(tmp_path: Path, capsys, monkeypatch) -> None:
-    (tmp_path / "d.md").write_text("this phrase is here.")
-    (tmp_path / "a.txt").write_text(ANSWERED)
+    (tmp_path / "d.md").write_text("this phrase is here.", encoding="utf-8")
+    (tmp_path / "a.txt").write_text(ANSWERED, encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["check_reply", str(tmp_path / "d.md"), str(tmp_path / "a.txt")])
     assert main() == 0 and "PASS" in capsys.readouterr().out
-    (tmp_path / "d.md").write_text("Great question. this phrase is here.")
+    (tmp_path / "d.md").write_text("Great question. this phrase is here.", encoding="utf-8")
     assert main() == 1 and "FAIL - do not send" in capsys.readouterr().out

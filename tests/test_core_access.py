@@ -22,7 +22,7 @@ def db(tmp_path: Path) -> Path:
     }.items():
         mig = tmp_path / name
         mig.mkdir()
-        (mig / "0001_initial.sql").write_text(sql)
+        (mig / "0001_initial.sql").write_text(sql, encoding="utf-8")
         apply_migrations(conn, name, mig)
     conn.execute("INSERT INTO fit_file VALUES (1)")
     conn.execute("INSERT INTO health_day VALUES (1)")
