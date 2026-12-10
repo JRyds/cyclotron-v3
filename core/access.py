@@ -48,43 +48,38 @@ def _authorizer(owned: frozenset[str]):
 
 
 class Rows:
-    """The result of a statement: its rows and, after an insert, the new row's id. Holds no connection."""
+    """The result of a statement: its rows and, after an insert, the new row's id.
 
-    __slots__ = ("_cursor",)
+    The rows are read straight away and the cursor is let go, so nothing here leads back to the connection.
+    """
+
+    __slots__ = ("_rows", "_next", "lastrowid", "rowcount", "description")
 
     def __init__(self, cursor: sqlite3.Cursor) -> None:
-        """Keep the cursor, which is never handed out."""
-        self._cursor = cursor
-
-    @property
-    def lastrowid(self) -> int | None:
-        """The id of the row an insert added."""
-        return self._cursor.lastrowid
-
-    @property
-    def rowcount(self) -> int:
-        """How many rows an insert, update or delete changed."""
-        return self._cursor.rowcount
-
-    @property
-    def description(self) -> Any:
-        """The names of the result's columns."""
-        return self._cursor.description
+        """Read every row and the statement's facts, keeping no link to the cursor."""
+        self._rows = cursor.fetchall() if cursor.description else []
+        self._next = 0
+        self.lastrowid: int | None = cursor.lastrowid
+        self.rowcount: int = cursor.rowcount
+        self.description: Any = cursor.description
 
     def fetchone(self) -> Any:
         """Return the next row, or None."""
-        return _guarded(self._cursor.fetchone)
+        rows = self.fetchmany(1)
+        return rows[0] if rows else None
 
     def fetchmany(self, size: int = 1) -> list:
         """Return up to `size` more rows."""
-        return _guarded(lambda: self._cursor.fetchmany(size))
+        rows = self._rows[self._next : self._next + size]
+        self._next += len(rows)
+        return rows
 
     def fetchall(self) -> list:
         """Return all remaining rows."""
-        return _guarded(self._cursor.fetchall)
+        return self.fetchmany(len(self._rows))
 
     def __iter__(self) -> Iterator:
-        """Go through the rows one at a time."""
+        """Go through the remaining rows one at a time."""
         return iter(self.fetchall())
 
 
@@ -162,7 +157,8 @@ def open_module(name: str, root: Path, path: Path | None = None) -> ModuleConnec
     conn = connect(path)
     try:
         for module in build_order(list(declarations.values())):
-            apply_migrations(conn, module, declarations[module].folder / "migrations")
+            found = declarations[module]
+            apply_migrations(conn, module, found.folder / "migrations", found.owns_tables)
     except BaseException:
         conn.close()
         raise

@@ -142,16 +142,16 @@ GOOD = {
     "error message mentioning a table": "ERRORS = {'missing': 'Could not create summary table for this ride'}\n",
     "sqlite3 type hints": "import sqlite3\n\n\ndef f(row: sqlite3.Row) -> sqlite3.Row:\n    return row\n",
     "database type hint": "from core.db import Database\n\n\ndef f(conn: Database) -> Database:\n    return conn\n",
-    "skipif with a running test": "",
+    "parametrized test": "",
 }
 
 
 @pytest.mark.parametrize("case", sorted(GOOD))
 def test_good_code_is_accepted(tmp_path: Path, case: str) -> None:
     folder = make_module(tmp_path, "notes", files={"store.py": GOOD[case]})
-    if case == "skipif with a running test":
+    if case == "parametrized test":
         (folder / "tests" / "test_notes_example.py").write_text(
-            "import pytest\n\n\n@pytest.mark.skipif(False, reason='x')\ndef test_ok():\n    assert True\n",
+            "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_ok(x):\n    assert x\n",
             encoding="utf-8",
         )
     assert rules_broken(tmp_path) == set()

@@ -170,3 +170,31 @@ def test_a_transaction_inside_an_open_one_keeps_the_outer_changes_open(tmp_path:
     assert [r[0] for r in conn.execute("SELECT id FROM a ORDER BY id")] == [1, 2]
     conn.rollback()
     assert conn.execute("SELECT COUNT(*) FROM a").fetchone()[0] == 0
+
+
+def test_a_migration_can_touch_only_its_own_tables_and_names(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.executescript("CREATE TABLE fit_files (id INTEGER, secret TEXT); INSERT INTO fit_files VALUES (1, 's');")
+    conn.commit()
+    for sql in [
+        "CREATE TABLE health_x (a TEXT); INSERT INTO health_x SELECT secret FROM 'fit_files';",
+        "CREATE TABLE secret_x (a TEXT);",
+        "CREATE TABLE health_x (a TEXT); CREATE TRIGGER health_t AFTER INSERT ON fit_files BEGIN SELECT 1; END;",
+        "DROP TABLE fit_files;",
+    ]:
+        mig = tmp_path / str(abs(hash(sql)))
+        mig.mkdir()
+        (mig / "0001_x.sql").write_text(sql, encoding="utf-8")
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized|prohibited"):
+            apply_migrations(conn, "health", mig, ("health_x",))
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_x'").fetchall() == []
+
+
+def test_an_interrupt_inside_an_inner_transaction_undoes_only_its_part(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE a (id INTEGER) STRICT")
+    conn.execute("INSERT INTO a VALUES (1)")
+    with pytest.raises(KeyboardInterrupt), transaction(conn):
+        conn.execute("INSERT INTO a VALUES (2)")
+        raise KeyboardInterrupt
+    assert [r[0] for r in conn.execute("SELECT id FROM a")] == [1]

@@ -20,11 +20,12 @@ CREATED = re.compile(
 )
 RENAME = re.compile(r"\balter\s+table\s+\S+\s+rename\s+to\b")
 DDL = re.compile(
-    r"\bcreate\s+(?:unique\s+|temp\s+|temporary\s+|virtual\s+)*(table|index|view|trigger)\s+(?:if\s+not\s+exists\s+)?"
-    r"[\w.]+\s*(\(|as\b|on\b|using\b|after\b|before\b|instead\b)"
-    r"|\bdrop\s+(table|index|view|trigger)\s+(if\s+exists\s+)?[\w.]+\s*(;|$)"
-    r"|\balter\s+table\s+[\w.]+\s+(add|drop|rename)\b"
+    r"\b(create|drop)\s+(?:unique\s+|temp\s+|temporary\s+|virtual\s+)*(table|index|view|trigger)\b"
+    r"|\balter\s+table\b"
 )
+# SQL words as SQL is written, in capitals. Outside modules no string may hold one, however the string is built
+# (joined, formatted or filled in later), since the pieces of SQL are themselves strings.
+SQL_WORDS = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM)\b")
 SQL = re.compile(
     r"\b(select\s.+\sfrom|insert\s+(or\s+\w+\s+)?into|replace\s+into|update\s+(or\s+\w+\s+)?\w+\s+set|delete\s+from)\b"
 )
@@ -39,11 +40,25 @@ def _joined(node: ast.expr) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
-        return "".join(v.value if isinstance(v, ast.Constant) else " x " for v in node.values)  # type: ignore[misc]
+        return "".join(_filled(v) for v in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = _joined(node.left), _joined(node.right)
         return left + right if left is not None and right is not None else None
     return None
+
+
+def _filled(part: ast.expr) -> str:
+    """Return the text one part of an f-string gives: its literal text, a literal filled in, or x."""
+    if isinstance(part, ast.Constant):
+        return str(part.value)
+    if isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Constant):
+        return str(part.value.value)
+    return " x "
+
+
+def _raw_strings(path: Path) -> list[str]:
+    """Return every literal string in a Python file, docstrings and f-string pieces included, as written."""
+    return [n.value for n in ast.walk(parse(path)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
 def _strings(path: Path) -> list[str]:
@@ -134,7 +149,9 @@ def _outside_modules(root: Path) -> list[str]:
             rel = path.relative_to(root).as_posix()
             if folder == "core" and rel in CORE_SQL_FILES:
                 continue
-            if any(SQL.search(t) or DDL.search(t) for t in _strings(path)):
+            if any(SQL.search(t) or DDL.search(t) for t in _strings(path)) or any(
+                SQL_WORDS.search(t) for t in _raw_strings(path)
+            ):
                 problems.append(f"{rel} holds SQL; only modules touch data, through their own tables")
     return problems
 

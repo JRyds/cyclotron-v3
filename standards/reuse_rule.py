@@ -41,6 +41,8 @@ def _right_place(key: str, test: str) -> bool:
     a test in the top-level tests/ folder.
     """
     parts = Path(test).parts
+    if not parts or ".." in parts or Path(test).is_absolute() or test.startswith("/"):
+        return False
     if not parts[-1].startswith("test_") or not parts[-1].endswith(".py"):
         return False
     key_parts = key.split(":", 1)[0].split("/")

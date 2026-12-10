@@ -42,9 +42,12 @@ def _timed(records: list[dict]) -> bool:
     return any(_whole(r.get("timestamp")) is not None for r in records)
 
 
+SQLITE_INTEGER = range(-(2**63), 2**63)  # what an SQLite INTEGER column can hold
+
+
 def _whole(value: object) -> int | None:
-    """Return a whole number as it is, and anything else (a list from a damaged file, say) as None."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    """Return a whole number SQLite can hold as it is, and anything else (a list or a huge number) as None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value in SQLITE_INTEGER else None
 
 
 def _text(value: object) -> str | None:

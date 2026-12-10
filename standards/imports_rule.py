@@ -5,6 +5,7 @@ from pathlib import Path
 
 from core.order import OrderError, build_order
 from standards.layout_rule import declarations, interface_names
+from standards.reach import modules_passed_around, reach_problems
 from standards.repo import (
     ROOT_FILES,
     dotted,
@@ -23,7 +24,6 @@ FORBIDDEN = {"module": ("standards", "tools", "tests"), "app": ("standards", "to
 SQLITE_TYPES = {"Row", "Error", "IntegrityError", "DatabaseError", "OperationalError"}
 MODULE_ALLOWED_FROM = {"sqlite3": SQLITE_TYPES, "core.db": {"transaction", "Database"}}
 MODULE_FORBIDDEN = ("core.access", "core.registry", "core.order", "tools", "_sqlite3", "gc", "inspect", "ctypes")
-ATTRIBUTE_CALLS = {"getattr", "setattr", "delattr", "vars", "hasattr"}
 # sqlite3 connection methods that would switch off, get round or copy the database's own limits.
 WIDENING_METHODS = {
     "set_authorizer",
@@ -54,9 +54,13 @@ def _modules_import_problem(name: str, own: str | None, deps: tuple[str, ...], e
     return None
 
 
-def _module_only_problem(name: str) -> str | None:
-    """Return why a feature module may not import this, or None."""
-    for forbidden in MODULE_FORBIDDEN:
+def _module_only_problem(name: str, module: bool = True) -> str | None:
+    """Return why this import is not allowed here, or None.
+
+    Nobody outside core opens the database: sqlite3 and core.db give only types and transaction anywhere.
+    Feature modules are also kept from core.access, the registry and tools.
+    """
+    for forbidden in MODULE_FORBIDDEN if module else ("_sqlite3",):
         if segments_match(name, forbidden):
             return f"imports {name}; modules are handed their connection and use only interfaces"
     for package, allowed in MODULE_ALLOWED_FROM.items():
@@ -88,43 +92,7 @@ def _database_reach(root: Path, path: Path) -> list[str]:
     for module, name in imported_from(root, path):
         if module == "core" and name in ("db", "access", "registry", "order"):
             problems.append(f"imports core.{name} as a whole; modules are handed their connection")
-    return problems + _private_reach(tree)
-
-
-def _private_reach(tree: ast.Module) -> list[str]:
-    """Return reaches into another object's private parts, which is how a handed connection could be unwrapped."""
-    problems = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.endswith("__"):
-            owner = node.value
-            if not (isinstance(owner, ast.Name) and owner.id in ("self", "cls")):
-                problems.append(f"line {node.lineno}: reaches into private {node.attr} of another object")
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ATTRIBUTE_CALLS:
-            name = node.args[1] if len(node.args) > 1 else None
-            plain = isinstance(name, ast.Constant) and isinstance(name.value, str) and not name.value.startswith("_")
-            if node.func.id == "vars" or not plain:
-                problems.append(f"line {node.lineno}: {node.func.id}() with a name that is not plain text")
     return problems
-
-
-def _module_values(tree: ast.Module) -> set[str]:
-    """Return the names a file binds to whole modules (import x, import x as y, from modules.a import interface)."""
-    names = {(a.asname or a.name.split(".")[0]) for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("modules."):
-            names |= {a.asname or a.name for a in node.names if a.name == "interface"}
-    return names
-
-
-def _modules_passed_around(tree: ast.Module) -> list[str]:
-    """Return places where an imported module is used as a value (x = iface), which would hide what is used."""
-    modules = _module_values(tree)
-    attribute_bases = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    return [
-        f"line {n.lineno}: uses the module {n.id} as a value; use its names directly"
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in modules and id(n) not in attribute_bases
-    ]
 
 
 def _interface_attribute_uses(path: Path) -> list[str]:
@@ -153,18 +121,17 @@ def _interface_attribute_uses(path: Path) -> list[str]:
 def _file_problems(root: Path, path: Path, scope: tuple[str, str | None, tuple[str, ...]], exports: dict) -> list[str]:
     """Return every import problem in one file of a module, of app/ or of tools/."""
     kind, own, deps = scope
+    tree = parse(path)
     problems = [f"{p}: runtime loading is not allowed" for p in dynamic_loading(path)]
-    problems += _modules_passed_around(parse(path))
-    if own is not None:
-        problems += _database_reach(root, path)
+    problems += modules_passed_around(root, path, tree) + reach_problems(tree) + _database_reach(root, path)
     for name in sorted(resolved_imports(root, path) | set(_interface_attribute_uses(path))):
         if name.split(".")[0] in FORBIDDEN[kind]:
             problems.append(f"imports {name}")
         elif name.split(".")[0] == "modules":
             problem = _modules_import_problem(name, own, deps, exports)
             problems += [problem] if problem else []
-        elif own is not None:
-            problem = _module_only_problem(name)
+        else:
+            problem = _module_only_problem(name, module=own is not None)
             problems += [problem] if problem else []
     return problems
 

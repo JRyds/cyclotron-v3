@@ -7,7 +7,7 @@ asks.txt has one line per thing JP asked for in his message:
 and, if the draft recommends or suggests anything, one or more lines:
     checked: <what was verified against code or facts before recommending: a file, a command or 3+ words>
 and, only if the reply needs more than a few lines of code (a command to paste, say):
-    code: <why>
+    code: <why, in 3 or more words>
 
 asks.txt is written by Claude itself, so it can only show that each ask was matched to a part of the reply; it
 cannot show that the ask list is complete. The answered phrase must hold at least two words that carry meaning,
@@ -35,7 +35,7 @@ RECOMMENDS = re.compile(
     re.IGNORECASE,
 )
 OWN_RECOMMENDATION = re.compile(
-    r"\b(i|we) (would |'d )?(recommend|suggest|advise|go with|pick|choose|prefer)\b"
+    r"\b(i|we)(\s+would|'d)?\s+(recommend|suggest|advise|go with|pick|choose|prefer)\b"
     r"|\bmy (recommendation|suggestion|advice|pick) (is|would be)\b|\brecommended:|\brecommendation:",
     re.IGNORECASE,
 )
@@ -44,7 +44,7 @@ FILLER = re.compile(
     r"|utili[sz](e|es|ed|ing|ation)|comprehensive\w*|streamlin(e|es|ed|ing)|crucial\w*)\b",
     re.IGNORECASE,
 )
-QUOTE_MARKS = '"“”‚„«»‹›「」＂″'
+QUOTE_MARKS = '"“”‘‚„«»‹›「」＂″'
 ELISIONS = re.compile(r"(?<!\w)'(?=(\d0s|\d\ds?|n'|em|til|cause|tis|twas)\b)|(?<=\bn)'(?=\s)", re.IGNORECASE)
 QUOTES = re.compile(
     rf"[{QUOTE_MARKS}]|‘[^’]+’|(?<![\w'])’\w[^\n]*?’(?!\w)"
@@ -59,7 +59,8 @@ INDIRECT_QUESTION = re.compile(
 NUMBERED = re.compile(r"^\s*\d+[.)]\s")
 MARKUP = re.compile(r"[*_()\[\]>#]")
 URL = re.compile(r"https?://\S+")
-FENCE = re.compile(r"(```|~~~)[^\n]*\n?(.*?)\1", re.DOTALL)
+FENCE = re.compile(r"(```|~~~)[\w+.-]*[ \t]*\n(.*?)\1", re.DOTALL)  # a real block: the fence line holds no prose
+FILE_NAMES = re.compile(r"[\w./-]*\w\.\w+[\w./-]*")  # robust.py, core/db.py: names, not words
 STOPWORDS = set(
     "a an the is are was were be been being it it's its to of in on at and or but this that these those i we you "
     "he she they for with as by from do does did has have had so not no yes".split()
@@ -69,7 +70,7 @@ PATHLIKE = re.compile(r"\w[/.]\w")
 
 def normalise(text: str) -> str:
     """Turn curly apostrophes and full-width question marks into plain ones, so variants can't slip past."""
-    text = re.sub(r"(?<=\w)’(?=\w)", "'", text)
+    text = text.replace("’", "'")  # a curly apostrophe or closing quote is read as a straight one
     return text.replace("？", "?")
 
 
@@ -109,7 +110,7 @@ def _code_failures(blocks: list[str], spans: list[str], asks: str) -> list[str]:
     """Code is allowed only in small amounts, so it can't be used to hide prose from the checks."""
     failures = []
     code_lines = sum(len(b.strip("\n").splitlines()) for b in blocks)
-    has_reason = re.search(r"^code:\s*\S", asks, re.MULTILINE)
+    has_reason = re.search(r"^code:\s*\S+(\s+\S+){2,}", asks, re.MULTILINE)  # a reason of 3+ words
     limit = MAX_CODE_LINES_WITH_REASON if has_reason else MAX_CODE_LINES
     if code_lines > limit:
         failures.append(
@@ -133,7 +134,7 @@ def _items(prose: str) -> list[tuple[bool, str]]:
 
 def _recommends_itself(item: str) -> bool:
     """Return True if a numbered item holds Claude's own recommendation in a sentence that is not a question."""
-    sentences = re.findall(r"[^.?!]+[.?!]?", item)
+    sentences = re.split(r"(?<=[.?!])\s+", item)  # a dot inside a file name does not end a sentence
     return any(OWN_RECOMMENDATION.search(s) for s in sentences if not s.strip().endswith("?"))
 
 
@@ -155,7 +156,7 @@ def _question_failures(prose: str) -> list[str]:
 
 def _checked_failures(prose: str, asks: str) -> list[str]:
     """Require checked: lines naming what was verified (a file, a command, or 3+ words)."""
-    if not RECOMMENDS.search(prose):
+    if not RECOMMENDS.search(prose) and not OWN_RECOMMENDATION.search(prose):
         return []
     checked = [line.split(":", 1)[1].strip() for line in asks.splitlines() if line.lower().startswith("checked:")]
     real = [c for c in checked if len(c.split()) >= 3 or PATHLIKE.search(c)]
@@ -172,9 +173,10 @@ def check(draft: str, asks: str) -> list[str]:
     failures += _checked_failures(prose, asks)
     if QUOTES.search(ELISIONS.sub("", re.sub(r"\d+\"", "", URL.sub("", prose)))):
         failures.append("Quotation marks used outside code.")
-    if VALIDATION.search(draft):  # code and inline code included, so validation can't hide there
+    plain = re.sub(r"[*_~]", "", draft)  # bold or italic marks can't split a phrase
+    if VALIDATION.search(plain):  # code and inline code included, so validation can't hide there
         failures.append("Flattery: validating JP, in the opening or anywhere else.")
-    failures += [f"Filler word: {m.group(0)}" for m in FILLER.finditer(draft)]
+    failures += [f"Filler word: {m.group(0)}" for m in FILLER.finditer(FILE_NAMES.sub(" ", plain))]
     words = len(draft.split())
     if words > MAX_WORDS:
         failures.append(f"Too long: {words} words (max {MAX_WORDS}).")

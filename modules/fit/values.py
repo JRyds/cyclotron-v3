@@ -26,10 +26,16 @@ TIME_FIELDS = _time_fields()
 
 
 def fit_time(seconds: int, kind: str = "date_time") -> str | int:
-    """Return a FIT time as ISO 8601: UTC ends in Z, local time has no zone. Device-relative times stay numbers."""
+    """Return a FIT time as ISO 8601: UTC ends in Z, local time has no zone.
+
+    Device-relative times, and impossible times from damaged files, stay numbers.
+    """
     if seconds < RELATIVE_TIME_LIMIT:
         return seconds
-    moment = FIT_EPOCH + timedelta(seconds=seconds)
+    try:
+        moment = FIT_EPOCH + timedelta(seconds=seconds)
+    except OverflowError:  # a damaged file's time past the year 9999 stays the number it was
+        return seconds
     if kind == "local_date_time":
         return moment.replace(tzinfo=None).isoformat()
     return moment.isoformat().replace("+00:00", "Z")

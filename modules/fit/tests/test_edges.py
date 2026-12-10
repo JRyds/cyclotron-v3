@@ -22,6 +22,7 @@ from modules.fit.tests.fitmaker import (
     UINT8,
     UINT16,
     UINT32,
+    UINT32Z,
     build_fit,
     file_id,
     message,
@@ -109,3 +110,11 @@ def test_missing_ids_give_empty_answers(module_db):
 def test_device_relative_times_stop_exactly_at_the_fit_limit():
     assert fit_time(RELATIVE_TIME_LIMIT - 1) == RELATIVE_TIME_LIMIT - 1
     assert fit_time(RELATIVE_TIME_LIMIT) == "1998-07-03T21:24:16Z"  # 2**28 seconds after 1989-12-31
+
+
+def test_numbers_too_big_for_the_database_or_the_calendar_do_not_crash(module_db):
+    huge_maker = message(FILE_ID, [(0, ENUM, 4), (1, UINT16, 1), (3, UINT32Z, 5)])
+    far_future = message(RECORD, [(253, UINT32, 2**32 - 2)])
+    result = import_fit(module_db, 1, build_fit([huge_maker, far_future, session(START, 0)]), "odd.fit")
+    assert result.status == ADDED
+    assert fit_time(2**40) == 2**40  # past the year 9999: kept as the number it was

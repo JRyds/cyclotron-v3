@@ -1,4 +1,4 @@
-"""Reduce SQL to its keywords and names, so checks are not fooled by comments, quoting or string values.
+"""Reduce SQL to its keywords and names, so checks are not fooled by comments or quoting.
 
 Comments, string values and quoted names are read in one pass from left to right, as SQLite reads them, so a
 comment marker inside a string (or a quote inside a comment) cannot hide the SQL around it. Statements are split
@@ -9,15 +9,26 @@ import re
 import sqlite3
 
 QUOTE_ENDS = {"'": "'", '"': '"', "`": "`", "[": "]"}
-KEYWORD_NAMES = {"begin", "case", "end", "when", "then", "else", "commit", "rollback", "savepoint", "release"}
+KEYWORD_NAMES = set(
+    "begin case end when then else commit rollback savepoint release transaction select insert update delete "
+    "replace into from create drop alter rename table index view trigger temp temporary pragma attach detach "
+    "vacuum reindex analyze with values on as set where references foreign key".split()
+)
 TRIGGER = re.compile(r"^\s*create\s+(?:temp\s+|temporary\s+)?trigger\b")
 BEGIN = re.compile(r"\bbegin\b")
 
 
 def _quoted_name(name: str) -> str:
-    """Return a quoted name as a plain word that can never be mistaken for a keyword."""
-    word = re.sub(r"\W", "_", name.lower())
-    return f"quoted_{word}" if word in KEYWORD_NAMES or not word else word
+    """Return quoted text as one plain word that can never be mistaken for a keyword or for a different name.
+
+    SQLite accepts a name in any kind of quotes, single quotes included ('fit_files' can name a table), so quoted
+    text of every kind becomes a word. A plain name stays itself; anything else (a-foo, two words, a keyword,
+    empty text) gets an odd_ prefix, so it can never pass for a declared, prefixed name.
+    """
+    word = name.lower()
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", word) and word not in KEYWORD_NAMES:
+        return word
+    return "odd_" + re.sub(r"\W", "_", word)
 
 
 def _skip_comment(text: str, i: int) -> int:
@@ -46,16 +57,15 @@ def _read_quoted(text: str, i: int) -> tuple[str, int]:
 
 
 def plain_sql(text: str) -> str:
-    """Return SQL lower-cased with comments and string values removed and quoted names unquoted."""
+    """Return SQL lower-cased, with comments removed and anything quoted turned into one plain word."""
     out, i = [], 0
     while i < len(text):
         if text.startswith(("--", "/*"), i):
             out.append(" ")
             i = _skip_comment(text, i)
         elif text[i] in QUOTE_ENDS:
-            quote = text[i]
             content, i = _read_quoted(text, i)
-            out.append(" '' " if quote == "'" else f" {_quoted_name(content)} ")
+            out.append(f" {_quoted_name(content)} ")
         else:
             out.append(text[i].lower())
             i += 1

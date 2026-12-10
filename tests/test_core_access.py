@@ -130,3 +130,9 @@ def test_open_module_migrates_every_module_down_a_chain(tmp_path: Path) -> None:
     open_module("plan", tmp_path, tmp_path / "t.db").close()
     tables = {r[0] for r in connect(tmp_path / "t.db").execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"fit_file", "health_day", "plan_week"} <= tables and "weather_day" not in tables
+
+
+def test_results_hold_no_link_back_to_the_connection(db: Path) -> None:
+    rows = module_connection(("health_day",), db).execute("SELECT id FROM health_day")
+    assert not any(isinstance(getattr(rows, n, None), (sqlite3.Cursor, sqlite3.Connection)) for n in rows.__slots__)
+    assert [r[0] for r in rows] == [1]

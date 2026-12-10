@@ -73,7 +73,7 @@ def transaction(conn: Database) -> Iterator[Database]:
         conn.execute(f"SAVEPOINT {name}")
         try:
             yield conn
-        except Exception:
+        except BaseException:  # an interrupt too: the savepoint is always undone
             conn.execute(f"ROLLBACK TO {name}")
             conn.execute(f"RELEASE {name}")
             raise
@@ -82,7 +82,7 @@ def transaction(conn: Database) -> Iterator[Database]:
     try:
         yield conn
         conn.commit()
-    except Exception:
+    except BaseException:
         conn.rollback()
         raise
 
@@ -110,8 +110,48 @@ def _checksum(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def apply_migrations(conn: sqlite3.Connection, module: str, migrations_dir: Path) -> list[int]:
-    """Apply a module's not-yet-applied migrations in order, each all-or-nothing, and return the numbers applied."""
+def _migration_authorizer(module: str, owned: frozenset[str]):
+    """Build the SQLite check for one module's migrations: its own tables and its own prefixed objects only.
+
+    However the SQL is quoted or hidden, the database itself refuses a migration that reads or writes another
+    module's table, or creates, changes or drops anything not named with the module's prefix.
+    """
+    prefix = f"{module}_"
+    creates = {
+        sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_VIEW, sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_DROP_VIEW,
+    }  # fmt: skip
+    on_table = {
+        sqlite3.SQLITE_CREATE_INDEX, sqlite3.SQLITE_CREATE_TRIGGER, sqlite3.SQLITE_DROP_INDEX,
+        sqlite3.SQLITE_DROP_TRIGGER,
+    }  # fmt: skip
+    rows = {sqlite3.SQLITE_READ, sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+    always = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE, sqlite3.SQLITE_SAVEPOINT}
+    schema = {"sqlite_master", "sqlite_schema", "sqlite_sequence"}  # SQLite's own bookkeeping as tables are made
+
+    def check(action: int, arg1: str | None, arg2: str | None, _db: str | None, _source: str | None) -> int:
+        name, table = (arg1 or "").lower(), (arg2 or "").lower()
+        allowed = (
+            action in always
+            or (action == sqlite3.SQLITE_TRANSACTION and name == "begin")  # only the BEGIN apply_migrations adds
+            or (action in creates and (name.startswith(prefix) or name in schema))
+            or (action in on_table and name.startswith((prefix, "sqlite_autoindex_")) and table in owned)
+            or (action == sqlite3.SQLITE_ALTER_TABLE and table in owned)
+            or (action == sqlite3.SQLITE_REINDEX and name.startswith((prefix, "sqlite_autoindex_")))
+            or (action in rows and (name in owned or name in schema or name in ("json_each", "json_tree")))
+        )
+        return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
+
+    return check
+
+
+def apply_migrations(
+    conn: sqlite3.Connection, module: str, migrations_dir: Path, owned: tuple[str, ...] | None = None
+) -> list[int]:
+    """Apply a module's not-yet-applied migrations in order, each all-or-nothing, and return the numbers applied.
+
+    Given the tables the module owns, SQLite itself limits each migration to those tables and to objects named
+    with the module's prefix (open_module always gives them).
+    """
     if conn.in_transaction:
         raise MigrationError("Unsaved changes are open on this connection; migrations would commit them")
     conn.execute(TRACKING_TABLE)
@@ -130,7 +170,12 @@ def apply_migrations(conn: sqlite3.Connection, module: str, migrations_dir: Path
                 raise MigrationError(f"{path} was changed after it ran; add a new migration instead")
             continue
         with transaction(conn):
-            conn.executescript("BEGIN;" + text)
+            if owned is not None:
+                conn.set_authorizer(_migration_authorizer(module, frozenset(t.lower() for t in owned)))
+            try:
+                conn.executescript("BEGIN;" + text)
+            finally:
+                conn.set_authorizer(None)
             conn.execute(
                 "INSERT INTO schema_migrations (module, version, checksum) VALUES (?, ?, ?)",
                 (module, number, _checksum(text)),

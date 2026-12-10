@@ -154,6 +154,66 @@ CASES = {
         "running",
     ),
     "__test__ false": (_tests("__test__ = False\n\ndef test_a():\n    pass\n"), "S2 layout", "no running test"),
+    # D17: unwrapping the handed connection
+    "self._conn outside its class": (
+        _module_file("def f(self):\n    return self._conn\n"),
+        "S3 imports",
+        "private _conn",
+    ),
+    "getattr under another name": (
+        _module_file("def f(c):\n    g = getattr\n    return g(c, 'x')\n"),
+        "S3 imports",
+        "getattr",
+    ),
+    "attrgetter": (_module_file("from operator import attrgetter\n"), "S3 imports", "attrgetter"),
+    "class __dict__": (_module_file("def f(c):\n    return type(c).__dict__\n"), "S3 imports", "__dict__"),
+    "__import__ kept as a name": (_module_file("imp = __import__\n"), "S3 imports", "__import__"),
+    "eval kept as a name in core": (lambda r: write(r, "core/x.py", "fn = eval\n"), "S7 core", "eval"),
+    # D19: modules passed around
+    "dotted interface as a value": (
+        lambda r: (
+            make_module(r, "fit"),
+            make_module(
+                r,
+                "health",
+                depends_on=("fit",),
+                files={"s.py": "import modules.fit.interface\nx = modules.fit.interface\n"},
+            ),
+        ),  # fmt: skip
+        "S3 imports",
+        "as a value",
+    ),
+    "interface binds a whole file": (
+        _interface("from . import secret\n\nexposed = secret\n__all__ = ['exposed']\n", {"secret.py": "X = 1\n"}),
+        "S3 imports",
+        "as a value",
+    ),
+    # D20: SQL built in other ways
+    "join": (lambda r: write(r, "app/x.py", "Q = ''.join(['SELECT * ', 'FROM t'])\n"), "S5 tables", "holds SQL"),
+    "percent": (lambda r: write(r, "app/x.py", "Q = '%s * %s t' % ('SELECT', 'FROM')\n"), "S5 tables", "holds SQL"),
+    "single-quoted table in module DDL": (_module_file("Q = \"CREATE TABLE 'x' (a)\"\n"), "S5 tables", "schema"),
+    "trigger without BEFORE": (
+        _module_file("Q = 'CREATE TRIGGER e INSERT ON t BEGIN SELECT 1; END;'\n"),
+        "S5 tables",
+        "schema",
+    ),
+    "__doc__": (_module_file("def q():\n    return q.__doc__\n"), "S3 imports", "__doc__"),
+    # D21: tests that do not run
+    "fixture named test": (
+        _tests("import pytest\n\n@pytest.fixture\ndef test_a():\n    pass\n"),
+        "S2 layout",
+        "no running",
+    ),
+    "skip under another name": (
+        _tests("from pytest import mark as m\n\n@m.skip\ndef test_a():\n    pass\n"),
+        "S2 layout",
+        "no running",
+    ),  # fmt: skip
+    "empty parametrize": (
+        _tests("import pytest\n\n@pytest.mark.parametrize('x', [])\ndef test_a(x):\n    pass\n"),
+        "S2 layout",
+        "no running",
+    ),  # fmt: skip
     # D9: a declaration that is not valid Python
     "module.py syntax error": (
         lambda r: (make_module(r, "fit") / "module.py").write_text("NAME = (\n", encoding="utf-8"),
@@ -191,3 +251,26 @@ def test_rule_messages_use_forward_slashes_on_every_system(tmp_path: Path) -> No
     write(tmp_path, "app/x.py", "Q = 'DELETE FROM t'\n")
     found = [v.detail for v in run_all(tmp_path)]
     assert found == ["app/x.py holds SQL; only modules touch data, through their own tables"]
+
+
+def test_a_class_may_use_its_own_private_attributes_and_a_parameter_may_shadow_a_module(tmp_path: Path) -> None:
+    code = (
+        "import math\n\n\nclass Box:\n    def __init__(self):\n        self._n = 1\n\n    def n(self):\n"
+        "        return self._n\n\n\ndef area(math):\n    return math\n"
+    )
+    make_module(tmp_path, "fit", files={"box.py": code})
+    assert run_all(tmp_path) == []
+
+
+def test_marked_tests_that_still_run_count(tmp_path: Path) -> None:
+    text = "import pytest\n\n__test__ = True\n\n@pytest.mark.parametrize('x', [1])\ndef test_a(x):\n    assert x\n"
+    (make_module(tmp_path, "fit") / "tests" / "test_fit_example.py").write_text(text, encoding="utf-8")
+    assert run_all(tmp_path) == []
+
+
+@pytest.mark.parametrize("test", ["", "modules/fit/tests/../../other/tests/test_x.py", "/abs/test_x.py"])
+def test_register_entries_with_odd_test_paths_are_refused_not_crashed(tmp_path: Path, test: str) -> None:
+    make_module(tmp_path, "fit")
+    entry = {"source": "v1", "tests": (test,)}
+    write(tmp_path, "standards/reuse.py", f"REUSED = {{'modules/fit/x.py:f': {entry!r}}}\n")
+    assert {v.rule for v in run_all(tmp_path)} == {"S8 reuse"}

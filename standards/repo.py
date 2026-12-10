@@ -1,13 +1,15 @@
 """Shared helpers for the rules: which files exist and what each Python file imports or loads at runtime."""
 
 import ast
-import re
 from pathlib import Path
 
 TOP_LEVEL_FOLDERS = ("app", "core", "modules", "standards", "tools", "tests")
 ROOT_FILES = ("conftest.py",)
 SKIPPED_TOP = {".git", ".venv", "node_modules", ".pytest_cache", ".ruff_cache"}  # tool folders at the repo root only
-DYNAMIC_NAMES = {"__import__", "exec", "eval", "compile", "import_module", "resolve_name", "locate"}
+DYNAMIC_NAMES = {
+    "__import__", "exec", "eval", "compile", "import_module", "resolve_name", "locate", "__builtins__", "globals",
+    "locals", "breakpoint",
+}  # fmt: skip
 DYNAMIC_ATTRIBUTES = {"import_module", "spec_from_file_location", "module_from_spec", "run_module", "run_path"}
 DYNAMIC_MODULES = {"importlib", "pkgutil", "runpy", "pydoc", "builtins"}
 HIDDEN_ATTRIBUTES = {
@@ -110,9 +112,7 @@ def dynamic_loading(path: Path) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
-            if isinstance(func, ast.Name) and func.id in DYNAMIC_NAMES:
-                found.append(f"line {node.lineno}: {func.id}()")
-            elif isinstance(func, ast.Attribute) and func.attr in DYNAMIC_ATTRIBUTES:
+            if isinstance(func, ast.Attribute) and func.attr in DYNAMIC_ATTRIBUTES:
                 found.append(f"line {node.lineno}: {func.attr}()")
         elif isinstance(node, ast.Import):
             found += [f"line {node.lineno}: imports {a.name}" for a in node.names if _dynamic_module(a.name)]
@@ -122,6 +122,8 @@ def dynamic_loading(path: Path) -> list[str]:
                 found.append(f"line {node.lineno}: imports {module}")
             elif module == "sys" and any(a.name == "modules" for a in node.names):
                 found.append(f"line {node.lineno}: imports sys.modules")
+        elif isinstance(node, ast.Name) and node.id in DYNAMIC_NAMES:  # called or kept under another name
+            found.append(f"line {node.lineno}: uses {node.id}")
         elif isinstance(node, ast.Attribute):
             if node.attr in HIDDEN_ATTRIBUTES:
                 found.append(f"line {node.lineno}: uses {node.attr}")
@@ -133,64 +135,6 @@ def dynamic_loading(path: Path) -> list[str]:
 def _dynamic_module(name: str) -> bool:
     """Return True for standard modules whose job is loading or running code."""
     return name.split(".")[0] in DYNAMIC_MODULES
-
-
-def collected_tests(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Return the test functions pytest would collect and run in a test file, leaving out skipped ones.
-
-    Only top-level test_ functions and test_ methods of top-level Test classes without __init__ are collected.
-    A file or class marked __test__ = False or carrying a skip mark runs nothing.
-    """
-    tree = parse(path)
-    if _switched_off(tree.body):
-        return []
-    found = [n for n in tree.body if _is_test_function(n)]
-    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.startswith("Test")):
-        has_init = any(isinstance(n, ast.FunctionDef) and n.name == "__init__" for n in cls.body)
-        if not has_init and not _switched_off(cls.body) and not _skip_marked(cls.decorator_list):
-            found += [n for n in cls.body if _is_test_function(n)]
-    return found
-
-
-def _is_test_function(node: ast.stmt) -> bool:
-    """Return True for a test_ function that is not marked to be skipped."""
-    is_function = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
-    return is_function and not _skip_marked(node.decorator_list)  # type: ignore[union-attr]
-
-
-def _skip_marked(decorators: list[ast.expr]) -> bool:
-    """Return True if any decorator is a skip mark, or a skipif mark whose condition is always true."""
-    for d in decorators:
-        text = ast.unparse(d)
-        if re.search(r"\bmark\.skip\b", text):
-            return True
-        if re.search(r"\bmark\.skipif\b", text):
-            condition = d.args[0] if isinstance(d, ast.Call) and d.args else None
-            if condition is None or _always_true(condition):
-                return True
-    return False
-
-
-def _always_true(condition: ast.expr) -> bool:
-    """Return True if a skipif condition is fixed and true; one that depends on the machine can run somewhere."""
-    if any(isinstance(n, (ast.Name, ast.Attribute, ast.Call)) for n in ast.walk(condition)):
-        return False
-    try:
-        return bool(eval(compile(ast.Expression(condition), "<skipif>", "eval"), {"__builtins__": {}}))  # noqa: S307
-    except Exception:  # noqa: BLE001
-        return True
-
-
-def _switched_off(body: list[ast.stmt]) -> bool:
-    """Return True if a file or class body sets __test__ or a pytestmark holding a skip."""
-    for node in body:
-        targets = (
-            node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-        )
-        names = {t.id for t in targets if isinstance(t, ast.Name)}
-        if "__test__" in names or ("pytestmark" in names and re.search(r"\bskip(if)?\b", ast.unparse(node))):
-            return True
-    return False
 
 
 def dotted(node: ast.AST) -> str | None:
@@ -207,3 +151,74 @@ def dotted(node: ast.AST) -> str | None:
 def segments_match(name: str, prefix: str) -> bool:
     """Return True if a dotted name is the prefix or sits inside it, compared by whole segments."""
     return name == prefix or name.startswith(prefix + ".")
+
+
+# Which tests pytest would collect and run, read without running them. Strict on purpose: a test counts only
+# if pytest would run it every time (no skip or xfail mark, no fixture decorator, no mark under another name,
+# no empty parametrize).
+STOPPING_MARKS = {"skip", "skipif", "xfail"}
+RUNNING_MARKS = {"parametrize", "usefixtures", "filterwarnings", "timeout"}
+
+
+def collected_tests(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Return the test functions pytest would collect and run in a test file.
+
+    Only top-level test functions and test methods of top-level Test classes without __init__ are collected.
+    A file or class that sets __test__ to anything but True, or whose pytestmark stops tests, runs nothing.
+    """
+    tree = parse(path)
+    if _switched_off(tree.body):
+        return []
+    found = [n for n in tree.body if _is_running_test(n)]
+    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.startswith("Test")):
+        has_init = any(isinstance(n, ast.FunctionDef) and n.name == "__init__" for n in cls.body)
+        if not has_init and not _switched_off(cls.body) and all(_runs_with(d) for d in cls.decorator_list):
+            found += [n for n in cls.body if _is_running_test(n)]
+    return found
+
+
+def _is_running_test(node: ast.stmt) -> bool:
+    """Return True for a test function whose every decorator still lets it run."""
+    is_test = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
+    return is_test and all(_runs_with(d) for d in node.decorator_list)  # type: ignore[union-attr]
+
+
+def _mark_name(decorator: ast.expr) -> str | None:
+    """Return x for a decorator written exactly as pytest.mark.x or pytest.mark.x(...), else None."""
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Attribute)
+        and target.value.attr == "mark"
+        and isinstance(target.value.value, ast.Name)
+        and target.value.value.id == "pytest"
+    ):
+        return target.attr
+    return None
+
+
+def _runs_with(decorator: ast.expr) -> bool:
+    """Return True if a test with this decorator is still run every time."""
+    mark = _mark_name(decorator)
+    if mark is None or mark in STOPPING_MARKS:
+        return False
+    if mark == "parametrize" and isinstance(decorator, ast.Call) and len(decorator.args) > 1:
+        values = decorator.args[1]
+        return not (isinstance(values, (ast.List, ast.Tuple)) and not values.elts)
+    return mark in RUNNING_MARKS
+
+
+def _switched_off(body: list[ast.stmt]) -> bool:
+    """Return True if a file or class body turns its tests off with __test__ or a stopping pytestmark."""
+    for node in body:
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        targets = [node.target] if isinstance(node, ast.AnnAssign) else targets
+        names = {t.id for t in targets if isinstance(t, ast.Name)}
+        value = getattr(node, "value", None)
+        if "__test__" in names and not (isinstance(value, ast.Constant) and value.value is True):
+            return True
+        if "pytestmark" in names and value is not None:
+            marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+            if not all(_runs_with(m) for m in marks):
+                return True
+    return False

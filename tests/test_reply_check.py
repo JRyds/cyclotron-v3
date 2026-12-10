@@ -100,6 +100,23 @@ AUDIT_FAULTS = {
     "game changer": ("this phrase is here. A game changer.", ANSWERED, "Filler"),
     "one-letter quote": ("this phrase is here. Use 'a' here.", ANSWERED, "Quotation marks"),
     "quote over two lines": ("this phrase is here. He wrote 'hello\nworld' then.", ANSWERED, "Quotation marks"),
+    "flattery split by bold": ("this phrase is here. **Great** question!", ANSWERED, "validating"),
+    "I advise, unchecked": ("this phrase is here.\n1. Drop it? I advise keeping it.", ANSWERED, "checked"),
+    "dot in a file name in the question": (
+        "this phrase is here.\n1. Do I recommend editing core/db.py?",
+        CHECKED,
+        "without a rec",
+    ),  # fmt: skip
+    "one-word code reason": (
+        "this phrase is here.\n```\n" + "x\n" * 12 + "```",
+        ANSWERED + "code: x\n",
+        "lines of code",
+    ),
+    "prose on a fence line": (
+        "this phrase is here.\n```Shall I drop everything now with all of this?```",
+        ANSWERED,
+        "Inline",
+    ),
     "answer of little words": ("the build is done.", "ask: status | answered: the build is", "Not answered"),
 }
 AUDIT_GOOD = {
@@ -107,6 +124,12 @@ AUDIT_GOOD = {
     "code block with a language tag": ("this phrase is here.\n```python\n" + "a = 1\n" * 6 + "```", ANSWERED),
     "I suggest in a numbered item": ("this phrase is here.\n1. Keep it? I suggest keeping it.", CHECKED),
     "recommendation on the next line": ("this phrase is here.\n1. Keep it?\n   I recommend keeping it.", CHECKED),
+    "I'd recommend": ("this phrase is here.\n1. Keep it? I'd recommend keeping it.", CHECKED),
+    "curly decade and possessive": (
+        "this phrase is here. In the \u201990s the riders\u2019 bikes were heavy.",
+        ANSWERED,
+    ),
+    "file name in inline code": ("this phrase is here. See `robust.py` now.", ANSWERED),
     "decade and plural possessive": ("this phrase is here. In the '90s the riders' bikes were heavy.", ANSWERED),
 }
 
