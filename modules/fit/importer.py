@@ -9,7 +9,7 @@ from core.db import Database, transaction
 from modules.fit import store
 from modules.fit.decode import Decoded, NotAFitFile, decode, sdk_version
 from modules.fit.sessions import build_missing_session, session_numbers
-from modules.fit.values import clean_message
+from modules.fit.values import RELATIVE_TIME_LIMIT, clean_message, fit_time
 
 MAX_BYTES = 64 * 1024 * 1024  # far above any real activity file; stops a wrong file filling the database
 ADDED, DUPLICATE, REFUSED = "added", "duplicate", "refused"
@@ -32,14 +32,28 @@ def _refusal(content: bytes, decoded: Decoded | None) -> str:
         return f"not an activity file (FIT file type {decoded.file_id.get('type')!r})"
     if not decoded.messages.get("session") and not decoded.messages.get("record"):
         return "holds no sessions or records"
-    if not decoded.messages.get("session") and not _timed(decoded.messages.get("record", [])):
-        return "holds no session and no record with a time, so the activity cannot be placed in time"
+    if _start_seconds(decoded.messages) is None:
+        return "has no date and time anywhere (only device-relative times or none), so it cannot be placed in time"
     return ""
 
 
-def _timed(records: list[dict]) -> bool:
-    """Return True if any record carries a timestamp."""
-    return any(_whole(r.get("timestamp")) is not None for r in records)
+def _start_seconds(messages: dict[str, list[dict]]) -> int | None:
+    """Return the activity's start as FIT seconds: the session's start time, else the earliest dated message.
+
+    Times below Garmin's limit count from when the device was switched on, so they are not dates.
+    """
+    session = (messages.get("session") or [{}])[0]
+    start = _whole(session.get("start_time"))
+    if start is not None and start >= RELATIVE_TIME_LIMIT:
+        return start
+    dated = [
+        t
+        for items in messages.values()
+        for m in items
+        for t in (_whole(m.get("timestamp")), _whole(m.get("start_time")))
+        if t is not None and t >= RELATIVE_TIME_LIMIT
+    ]
+    return min(dated, default=None)
 
 
 SQLITE_INTEGER = range(-(2**63), 2**63)  # what an SQLite INTEGER column can hold
@@ -82,7 +96,7 @@ def _file_values(athlete_id: int, name: str, content: bytes, decoded: Decoded, b
         "product": _whole(file_id.get("product")),
         "serial_number": _whole(file_id.get("serial_number")),
         "time_created_utc": _text(file_id.get("time_created")),
-        "start_utc": _text(session.get("start_time")),
+        "start_utc": _text(fit_time(start)) if (start := _start_seconds(decoded.messages)) is not None else None,
         "sport": _whole(session.get("sport")),
         "sub_sport": _whole(session.get("sub_sport")),
         "session_built": int(built),
@@ -98,6 +112,8 @@ def import_fit(conn: Database, athlete_id: int, content: bytes, name: str, now: 
     The same bytes twice are stored once. Anything that is not a readable activity file is refused with the
     reason, and nothing is written. Inside a transaction the caller has open, the caller's changes stay open.
     """
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("now must carry a time zone (datetime.now(UTC)); a bare time would be read as local time")
     if len(content) > MAX_BYTES:
         return ImportResult(REFUSED, reason=f"larger than {MAX_BYTES // (1024 * 1024)} MB")
     existing = store.existing_id(conn, athlete_id, hashlib.sha256(content).hexdigest())

@@ -15,7 +15,7 @@ def check_sizes(root: Path) -> list[Violation]:
     out = []
     for path in python_files(root):
         rel = path.relative_to(root).as_posix()
-        if len(path.read_text(encoding="utf-8-sig").splitlines()) > MAX_FILE_LINES:
+        if len(path.read_text(encoding="utf-8-sig", errors="replace").splitlines()) > MAX_FILE_LINES:
             out.append(Violation("S6 size", f"{rel} is over {MAX_FILE_LINES} lines"))
         for node in ast.walk(parse(path)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

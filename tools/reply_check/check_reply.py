@@ -7,7 +7,7 @@ asks.txt has one line per thing JP asked for in his message:
 and, if the draft recommends or suggests anything, one or more lines:
     checked: <what was verified against code or facts before recommending: a file, a command or 3+ words>
 and, if the draft says anything is fixed, repaired or resolved, one line per check that proves it:
-    proof: <the check that was run and passed, in 3 or more words, naming the script>
+    proof: <the script that was run and the result showing it passed (passed, exit 0), in 3 or more words>
 and, only if the reply needs more than a few lines of code (a command to paste, say):
     code: <why, in 3 or more words>
 
@@ -175,7 +175,14 @@ def _proof_failures(prose: str, asks: str) -> list[str]:
     if not CLAIMS_DONE.search(prose):
         return []
     proofs = [line.split(":", 1)[1].strip() for line in asks.splitlines() if line.lower().startswith("proof:")]
-    real = [p for p in proofs if len(p.split()) >= 3 and re.search(r"\w+\.py|\bcheck_\d+|\bpytest\b", p)]
+    real = [
+        p
+        for p in proofs
+        if len(p.split()) >= 3
+        and re.search(r"\w+\.py|\bcheck_\d+|\bpytest\b", p)
+        and re.search(r"\b(pass(ed|es)?|exit 0|blocked|caught)\b", p, re.IGNORECASE)
+        and not re.search(r"\b(crash\w*|fail\w*|error\w*|exit [1-9])\b", p, re.IGNORECASE)
+    ]
     if not proofs or len(real) != len(proofs):
         return ["Says something is fixed, but no proof: line names a check script that passed."]
     return []

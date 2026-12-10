@@ -54,6 +54,8 @@ def session_numbers(messages: dict[str, list[dict]]) -> dict[str, list[int | Non
     spans = [_span(s) for s in messages.get("session", [])]
 
     def by_time(message: dict) -> int | None:
+        if len(spans) == 1 and spans[0] is None:
+            return 0  # one session with no times: everything in the file belongs to it
         moment = _moment(message)
         if moment is None:
             return None

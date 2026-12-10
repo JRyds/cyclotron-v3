@@ -279,3 +279,37 @@ def test_register_entries_with_odd_test_paths_are_refused_not_crashed(tmp_path: 
 def test_a_web_method_name_on_its_own_is_not_sql(tmp_path: Path) -> None:
     write(tmp_path, "app/routes.py", 'def is_delete(method: str) -> bool:\n    return method == "DELETE"\n')
     assert run_all(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "detail"),
+    [
+        ({"0001_a.sql": "CREATE TABLE fit_a (id INTEGER);", "0003_b.sql": "SELECT 1;"}, "no gap or repeat"),
+        ({"0001_a.sql": "CREATE TABLE fit_a (id INTEGER);", "0001_b.sql": "SELECT 1;"}, "no gap or repeat"),
+        ({"0001_a.sql": "BEGIN; CREATE TABLE fit_a (id INTEGER); COMMIT;"}, "controls transactions"),
+    ],
+)
+def test_migration_mistakes_are_caught_before_they_run(tmp_path: Path, files: dict, detail: str) -> None:
+    make_module(tmp_path, "fit", tables=("fit_a",), files={f"migrations/{k}": v for k, v in files.items()})
+    assert any(detail in v.detail for v in run_all(tmp_path) if v.rule == "S5 tables")
+
+
+@pytest.mark.parametrize(
+    "text", ['"""Handles DELETE requests."""\n', 'ALLOW = "GET, POST, DELETE"\n', 'LABELS = ("UPDATE profile",)\n']
+)
+def test_ordinary_app_text_with_capital_words_is_not_sql(tmp_path: Path, text: str) -> None:
+    write(tmp_path, "app/web.py", text)
+    assert run_all(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "import pytest\n\ndef test_a():\n    pytest.skip('later')\n",
+        "def test_a():\n    pass\n",
+        "import pytest\n\n@pytest.mark.parametrize('x', argvalues=[])\ndef test_a(x):\n    assert x\n",
+    ],
+)
+def test_tests_that_check_nothing_do_not_count(tmp_path: Path, text: str) -> None:
+    (make_module(tmp_path, "fit") / "tests" / "test_fit_example.py").write_text(text, encoding="utf-8")
+    assert {v.rule for v in run_all(tmp_path)} == {"S2 layout"}
