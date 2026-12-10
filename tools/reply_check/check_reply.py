@@ -6,6 +6,8 @@ asks.txt has one line per thing JP asked for in his message:
     ask: <what he asked> | answered: <a phrase copied exactly from the draft where it is answered>
 and, if the draft recommends or suggests anything, one or more lines:
     checked: <what was verified against code or facts before recommending: a file, a command or 3+ words>
+and, if the draft says anything is fixed, repaired or resolved, one line per check that proves it:
+    proof: <the check that was run and passed, in 3 or more words, naming the script>
 and, only if the reply needs more than a few lines of code (a command to paste, say):
     code: <why, in 3 or more words>
 
@@ -165,12 +167,26 @@ def _checked_failures(prose: str, asks: str) -> list[str]:
     return []
 
 
+CLAIMS_DONE = re.compile(r"\b(fixed|repaired|resolved)\b", re.IGNORECASE)
+
+
+def _proof_failures(prose: str, asks: str) -> list[str]:
+    """Require a proof: line naming a check script that passed for every claim that something is fixed."""
+    if not CLAIMS_DONE.search(prose):
+        return []
+    proofs = [line.split(":", 1)[1].strip() for line in asks.splitlines() if line.lower().startswith("proof:")]
+    real = [p for p in proofs if len(p.split()) >= 3 and re.search(r"\w+\.py|\bcheck_\d+|\bpytest\b", p)]
+    if not proofs or len(real) != len(proofs):
+        return ["Says something is fixed, but no proof: line names a check script that passed."]
+    return []
+
+
 def check(draft: str, asks: str) -> list[str]:
     """Return every rule the draft breaks."""
     draft, asks = normalise(draft), normalise(asks)
     prose, blocks, spans = split_code(draft)
     failures = _ask_failures(prose, asks) + _code_failures(blocks, spans, asks) + _question_failures(prose)
-    failures += _checked_failures(prose, asks)
+    failures += _checked_failures(prose, asks) + _proof_failures(prose, asks)
     if QUOTES.search(ELISIONS.sub("", re.sub(r"\d+\"", "", URL.sub("", prose)))):
         failures.append("Quotation marks used outside code.")
     plain = re.sub(r"[*_~]", "", draft)  # bold or italic marks can't split a phrase

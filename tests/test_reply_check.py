@@ -117,6 +117,8 @@ AUDIT_FAULTS = {
         ANSWERED,
         "Inline",
     ),
+    "fixed without proof": ("this phrase is here. The bug is fixed.", ANSWERED, "no proof"),
+    "fixed with vague proof": ("this phrase is here. It is repaired.", ANSWERED + "proof: trust me\n", "no proof"),
     "answer of little words": ("the build is done.", "ask: status | answered: the build is", "Not answered"),
 }
 AUDIT_GOOD = {
@@ -129,6 +131,7 @@ AUDIT_GOOD = {
         "this phrase is here. In the \u201990s the riders\u2019 bikes were heavy.",
         ANSWERED,
     ),
+    "fixed with proof": ("this phrase is here. The bug is fixed.", ANSWERED + "proof: check_7 exit 0, 0 bypasses\n"),
     "file name in inline code": ("this phrase is here. See `robust.py` now.", ANSWERED),
     "decade and plural possessive": ("this phrase is here. In the '90s the riders' bikes were heavy.", ANSWERED),
 }
