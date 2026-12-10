@@ -7,9 +7,9 @@ import ast
 import re
 from pathlib import Path
 
-from core.db import MIGRATION_NAME
+from core.db import MIGRATION_NAME, TRANSACTION_CONTROL
 from core.registry import ModuleDeclaration
-from core.sql_text import plain_sql, plain_statements
+from core.sql_text import plain_sql, plain_statements, table_references
 from standards.layout_rule import declarations
 from standards.repo import ROOT_FILES, parse, python_files
 from standards.violation import Violation
@@ -25,8 +25,12 @@ DDL = re.compile(
 )
 # SQL words as SQL is written, in capitals. Outside modules no string may hold one, however the string is built
 # (joined, formatted or filled in later), since the pieces of SQL are themselves strings.
-HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}  # a web method name on its own is not SQL
-SQL_WORDS = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM)\b")
+SQL_WORDS = re.compile(
+    r"^\s*(SELECT|INSERT|UPDATE|REPLACE|CREATE|DROP|ALTER|PRAGMA|ATTACH|VACUUM|FROM|INTO|WHERE)\s*$"
+    r"|\bSELECT\s+(\*|DISTINCT\b)|\b(SELECT|INSERT|UPDATE|DELETE|REPLACE)\b.*\b(FROM|INTO|SET|WHERE)\b"
+    r"|\b(CREATE|DROP|ALTER)\s+(TEMP\s+|UNIQUE\s+)?(TABLE|INDEX|VIEW|TRIGGER)\b",
+    re.DOTALL,
+)  # a SQL keyword alone, or SQL-shaped text; a web method, a heading or a button label is not
 SQL = re.compile(
     r"\b(select\s.+\sfrom|insert\s+(or\s+\w+\s+)?into|replace\s+into|update\s+(or\s+\w+\s+)?\w+\s+set|delete\s+from)\b"
 )
@@ -86,14 +90,19 @@ def _strings(path: Path) -> list[str]:
 
 def _migration_problems(root: Path, d: ModuleDeclaration) -> tuple[list[str], set[str]]:
     """Return problems in a module's migrations folder and the tables they create."""
-    problems, tables = [], set()
+    problems, tables, numbers = [], set(), []
     folder = d.folder / "migrations"
     for path in sorted(folder.iterdir()) if folder.is_dir() else []:
         rel = path.relative_to(root).as_posix()
-        if not path.is_file() or not MIGRATION_NAME.match(path.name):
+        match = MIGRATION_NAME.match(path.name)
+        if not path.is_file() or not match:
             problems.append(f"{rel} is not a correctly named migration (0001_name.sql)")
             continue
-        text = " ; ".join(plain_statements(path.read_text(encoding="utf-8-sig")))
+        numbers.append(int(match.group(1)))
+        statements = plain_statements(path.read_text(encoding="utf-8-sig"))
+        if any(TRANSACTION_CONTROL.match(st) for st in statements):
+            problems.append(f"{rel} controls transactions itself; each migration already runs in one transaction")
+        text = " ; ".join(statements)
         if RENAME.search(text):
             problems.append(f"{rel} renames a table; create the new table under a declared name instead")
         for kind, name in CREATED.findall(text):
@@ -101,6 +110,8 @@ def _migration_problems(root: Path, d: ModuleDeclaration) -> tuple[list[str], se
                 problems.append(f"{rel} creates {kind} {name}; names must start with {d.name}_")
             if kind in ("table", "view"):
                 tables.add(name)
+    if numbers != list(range(1, len(numbers) + 1)):
+        problems.append(f"{d.name} migrations are numbered {numbers}; they must run 1, 2, 3 ... with no gap or repeat")
     return problems, tables
 
 
@@ -109,9 +120,9 @@ def _cross_module_references(root: Path, d: ModuleDeclaration, owner: dict[str, 
     problems = []
     folder = d.folder / "migrations"
     for path in sorted(folder.glob("*.sql")) if folder.is_dir() else []:
-        text = plain_sql(path.read_text(encoding="utf-8-sig"))
+        named = table_references(plain_sql(path.read_text(encoding="utf-8-sig")))
         for table, module in sorted(owner.items()):
-            if module != d.name and re.search(rf"\b{re.escape(table)}\b", text):
+            if module != d.name and table in named:
                 rel = path.relative_to(root).as_posix()
                 problems.append(
                     f"{rel} names {module}'s table {table}; modules refer to each other's "
@@ -151,7 +162,7 @@ def _outside_modules(root: Path) -> list[str]:
             if folder == "core" and rel in CORE_SQL_FILES:
                 continue
             if any(SQL.search(t) or DDL.search(t) for t in _strings(path)) or any(
-                SQL_WORDS.search(t) and t.strip() not in HTTP_METHODS for t in _raw_strings(path)
+                SQL_WORDS.search(t) for t in _raw_strings(path)
             ):
                 problems.append(f"{rel} holds SQL; only modules touch data, through their own tables")
     return problems

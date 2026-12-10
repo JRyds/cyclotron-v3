@@ -1,5 +1,7 @@
 """Edge cases from real FIT files and damaged ones: other sports, arrays, missing times, size, open transactions."""
 
+from datetime import datetime
+
 import pytest
 
 from modules.fit.interface import (
@@ -118,3 +120,21 @@ def test_numbers_too_big_for_the_database_or_the_calendar_do_not_crash(module_db
     result = import_fit(module_db, 1, build_fit([huge_maker, far_future, session(START, 0)]), "odd.fit")
     assert result.status == ADDED
     assert fit_time(2**40) == 2**40  # past the year 9999: kept as the number it was
+
+
+def test_a_file_with_only_device_relative_times_is_refused(module_db):
+    relative = message(RECORD, [(253, UINT32, 10), (7, UINT16, 200)])
+    result = import_fit(module_db, 1, build_fit([file_id(), relative]), "rel.fit")
+    assert result.status == REFUSED and "placed in time" in result.reason
+
+
+def test_a_session_without_a_start_takes_the_first_dated_record_and_owns_every_record(module_db):
+    no_start = message(SESSION, [(5, ENUM, 2)])
+    file = import_fit(module_db, 1, build_fit([file_id(), no_start, record(START, 1, 1, 1)]), "s.fit").file_id
+    assert fit_file(module_db, file).start_utc == "2026-09-05T05:20:00Z"
+    assert [m.session_no for m in fit_messages(module_db, file, "record")] == [0]
+
+
+def test_a_time_without_a_zone_is_refused():
+    with pytest.raises(ValueError, match="time zone"):
+        import_fit(None, 1, build_fit([file_id(), session(START, 0)]), "x.fit", now=datetime(2026, 12, 10, 8, 0))

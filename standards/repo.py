@@ -178,9 +178,17 @@ def collected_tests(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
 
 
 def _is_running_test(node: ast.stmt) -> bool:
-    """Return True for a test function whose every decorator still lets it run."""
+    """Return True for a test function that runs every time and checks something.
+
+    Every decorator must still let it run, it must not skip itself, and it must assert or expect an error.
+    """
     is_test = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
-    return is_test and all(_runs_with(d) for d in node.decorator_list)  # type: ignore[union-attr]
+    if not is_test or not all(_runs_with(d) for d in node.decorator_list):  # type: ignore[union-attr]
+        return False
+    calls = {dotted(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)}
+    skips = calls & {"pytest.skip", "skip", "pytest.xfail", "pytest.fail"}
+    checks = any(isinstance(n, ast.Assert) for n in ast.walk(node)) or bool(calls & {"pytest.raises", "pytest.warns"})
+    return checks and not skips
 
 
 def _mark_name(decorator: ast.expr) -> str | None:
@@ -202,9 +210,9 @@ def _runs_with(decorator: ast.expr) -> bool:
     mark = _mark_name(decorator)
     if mark is None or mark in STOPPING_MARKS:
         return False
-    if mark == "parametrize" and isinstance(decorator, ast.Call) and len(decorator.args) > 1:
-        values = decorator.args[1]
-        return not (isinstance(values, (ast.List, ast.Tuple)) and not values.elts)
+    if mark == "parametrize" and isinstance(decorator, ast.Call):
+        given = [*decorator.args[1:2], *(k.value for k in decorator.keywords if k.arg == "argvalues")]
+        return not any(isinstance(v, (ast.List, ast.Tuple)) and not v.elts for v in given)
     return mark in RUNNING_MARKS
 
 

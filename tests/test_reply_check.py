@@ -119,6 +119,11 @@ AUDIT_FAULTS = {
     ),
     "fixed without proof": ("this phrase is here. The bug is fixed.", ANSWERED, "no proof"),
     "fixed with vague proof": ("this phrase is here. It is repaired.", ANSWERED + "proof: trust me\n", "no proof"),
+    "proof that failed": (
+        "this phrase is here. The bug is fixed.",
+        ANSWERED + "proof: check_8.py crashed badly\n",
+        "no proof",
+    ),
     "answer of little words": ("the build is done.", "ask: status | answered: the build is", "Not answered"),
 }
 AUDIT_GOOD = {

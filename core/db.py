@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.config import db_path
-from core.sql_text import plain_sql, plain_statements
+from core.sql_text import plain_sql, plain_statements, table_references
 
 MIN_SQLITE = (3, 38, 0)
 MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
@@ -144,20 +144,24 @@ def _migration_authorizer(module: str, owned: frozenset[str]):
     return check
 
 
-def _other_modules_named(conn: sqlite3.Connection, module: str, owned: frozenset[str]) -> list[str]:
-    """Return the module's tables, views, indexes and triggers whose SQL names a table it does not own.
+def _other_modules_named(conn: sqlite3.Connection, owned: frozenset[str]) -> list[str]:
+    """Return the module's foreign keys, views and triggers that point at a table it does not own.
 
-    A foreign key, view or trigger that names another module's table ties the two modules together (and a
-    foreign key would stop the other module deleting its own rows), so a migration that makes one is refused.
+    Such a link ties two modules together (a foreign key would stop the other module deleting its own rows), so a
+    migration that makes one is refused. Foreign keys are read from SQLite itself, so one pointing at a table that
+    does not exist yet is caught too.
     """
     rows = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall()
     tables = {r["name"].lower() for r in rows if r["type"] in ("table", "view")}
     problems = []
-    for row in rows:
-        mine = row["tbl_name"].lower() in owned  # the module's own tables and views, and indexes and triggers on them
-        words = set(re.findall(r"\w+", plain_sql(row["sql"])))
-        if mine:
-            problems += [f"{row['type']} {row['name']} names {t}" for t in sorted((words & tables) - owned)]
+    for row in (r for r in rows if r["tbl_name"].lower() in owned):
+        if row["type"] == "table":
+            linked = {
+                k["table"].lower() for k in conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (row["name"],))
+            }
+        else:
+            linked = table_references(plain_sql(row["sql"])) & tables
+        problems += [f"{row['type']} {row['name']} links to {t}" for t in sorted(linked - owned)]
     return problems
 
 
@@ -193,7 +197,7 @@ def apply_migrations(
                 conn.executescript("BEGIN;" + text)
             finally:
                 conn.set_authorizer(None)
-            named = _other_modules_named(conn, module, frozenset(t.lower() for t in owned)) if owned is not None else []
+            named = _other_modules_named(conn, frozenset(t.lower() for t in owned)) if owned is not None else []
             if named:
                 raise MigrationError(f"{path} links {module} to tables it does not own: {'; '.join(named)}")
             conn.execute(

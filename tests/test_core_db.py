@@ -226,3 +226,18 @@ def test_a_module_cannot_create_a_table_another_module_owns_when_names_overlap(t
     mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE fit_notes_entries (a INTEGER);"})
     with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
         apply_migrations(conn, "fit", mig, ("fit_files",))
+
+
+def test_a_foreign_key_to_a_table_that_does_not_exist_yet_is_refused(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE health_x (fid INTEGER REFERENCES fit_files(id));"})
+    with pytest.raises(MigrationError, match="links to fit_files"):
+        apply_migrations(conn, "health", mig, ("health_x",))
+
+
+def test_a_column_sharing_a_table_name_is_allowed(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE fit_files (id INTEGER)")
+    conn.commit()
+    mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE health_x (fit_files INTEGER);"})
+    assert apply_migrations(conn, "health", mig, ("health_x",)) == [1]
