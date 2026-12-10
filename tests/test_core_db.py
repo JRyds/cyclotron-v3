@@ -241,3 +241,22 @@ def test_a_column_sharing_a_table_name_is_allowed(tmp_path: Path) -> None:
     conn.commit()
     mig = _migrations(tmp_path, {"0001_x.sql": "CREATE TABLE health_x (fit_files INTEGER);"})
     assert apply_migrations(conn, "health", mig, ("health_x",)) == [1]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE health_a (id INTEGER); CREATE TABLE health_b (id INTEGER);"
+        "CREATE VIEW health_v AS SELECT * FROM health_a, health_b, fit_files;",
+        "CREATE TABLE health_a (id INTEGER);"
+        "CREATE TRIGGER health_t AFTER INSERT ON health_a BEGIN UPDATE OR IGNORE fit_files SET id = 1; END;",
+    ],
+)
+def test_links_in_long_from_lists_and_update_or_are_refused(tmp_path: Path, sql: str) -> None:
+    conn = connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE fit_files (id INTEGER)")
+    conn.commit()
+    with pytest.raises(MigrationError, match="links to fit_files"):
+        apply_migrations(
+            conn, "health", _migrations(tmp_path, {"0001_x.sql": sql}), ("health_a", "health_b", "health_v")
+        )

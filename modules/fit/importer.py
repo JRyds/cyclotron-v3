@@ -44,16 +44,21 @@ def _start_seconds(messages: dict[str, list[dict]]) -> int | None:
     """
     session = (messages.get("session") or [{}])[0]
     start = _whole(session.get("start_time"))
-    if start is not None and start >= RELATIVE_TIME_LIMIT:
+    if _dated(start):
         return start
     dated = [
         t
         for items in messages.values()
         for m in items
         for t in (_whole(m.get("timestamp")), _whole(m.get("start_time")))
-        if t is not None and t >= RELATIVE_TIME_LIMIT
+        if _dated(t)
     ]
     return min(dated, default=None)
+
+
+def _dated(seconds: int | None) -> bool:
+    """Return True for a FIT time that is a real date: not device-relative and not past the year 9999."""
+    return seconds is not None and seconds >= RELATIVE_TIME_LIMIT and isinstance(fit_time(seconds), str)
 
 
 SQLITE_INTEGER = range(-(2**63), 2**63)  # what an SQLite INTEGER column can hold

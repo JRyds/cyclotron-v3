@@ -186,8 +186,10 @@ def _is_running_test(node: ast.stmt) -> bool:
     if not is_test or not all(_runs_with(d) for d in node.decorator_list):  # type: ignore[union-attr]
         return False
     calls = {dotted(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)}
-    skips = calls & {"pytest.skip", "skip", "pytest.xfail", "pytest.fail"}
-    checks = any(isinstance(n, ast.Assert) for n in ast.walk(node)) or bool(calls & {"pytest.raises", "pytest.warns"})
+    skips = calls & {"pytest.skip", "skip", "pytest.xfail"}
+    checks = any(isinstance(n, ast.Assert) for n in ast.walk(node)) or bool(
+        calls & {"pytest.raises", "pytest.warns", "pytest.fail"}
+    )
     return checks and not skips
 
 

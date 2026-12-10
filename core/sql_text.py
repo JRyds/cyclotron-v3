@@ -103,8 +103,11 @@ def plain_statements(text: str) -> list[str]:
 
 TABLE_POSITIONS = (
     re.compile(r"\breferences\s+(?:main\.)?([a-z_]\w*)"),
-    re.compile(r"\b(?:from|join|into|update|table|on)\s+(?:main\.)?([a-z_]\w*)"),
-    re.compile(r"\bfrom\s+[a-z_]\w*(?:\s+(?:as\s+)?[a-z_]\w*)?\s*,\s*(?:main\.)?([a-z_]\w*)"),
+    re.compile(r"\b(?:from|join|into|update|table|on)\s+(?:or\s+\w+\s+)?(?:main\.)?([a-z_]\w*)"),
+)
+FROM_LIST = re.compile(
+    r"\bfrom\s+((?:main\.)?[a-z_]\w*(?:\s+(?:as\s+)?[a-z_]\w*)?(?:\s*,\s*(?:main\.)?[a-z_]\w*"
+    r"(?:\s+(?:as\s+)?[a-z_]\w*)?)+)"
 )
 
 
@@ -113,4 +116,7 @@ def table_references(plain: str) -> set[str]:
 
     A column that happens to share a table's name is not counted.
     """
-    return {m.group(1) for pattern in TABLE_POSITIONS for m in pattern.finditer(plain)}
+    found = {m.group(1) for pattern in TABLE_POSITIONS for m in pattern.finditer(plain)}
+    for listed in FROM_LIST.finditer(plain):  # every table in FROM a, b, c
+        found |= {item.split()[0].removeprefix("main.") for item in listed.group(1).split(",")}
+    return found
